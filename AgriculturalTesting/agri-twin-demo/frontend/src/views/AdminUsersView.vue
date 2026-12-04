@@ -56,56 +56,60 @@
       </table>
     </div>
 
-    <transition name="fade">
-      <div v-if="modalOpen" class="modal-mask" @click.self="closeModal">
-        <div class="modal card">
-          <h3 class="card-title">发送站内消息</h3>
-          <label class="field">
-            <span class="field-label">选择用户</span>
-            <select v-model="form.userId">
-              <option value="">全员广播</option>
-              <option v-for="u in list" :key="u.id" :value="u.id">{{ u.name }}</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">标题</span>
-            <input v-model="form.title" placeholder="请输入消息标题" />
-          </label>
-          <label class="field">
-            <span class="field-label">内容</span>
-            <textarea v-model="form.content" rows="4" placeholder="请输入消息内容"></textarea>
-          </label>
-          <div v-if="formError" class="form-error">{{ formError }}</div>
-          <div class="modal-actions">
-            <button class="pill-btn pill-btn-ghost" @click="closeModal">取消</button>
-            <button class="pill-btn" :disabled="sending" @click="submit">
-              {{ sending ? "发送中…" : "发送" }}
-            </button>
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="modalOpen" class="modal-mask" @click.self="closeModal">
+          <div class="modal card">
+            <h3 class="card-title">发送站内消息</h3>
+            <label class="field">
+              <span class="field-label">选择用户</span>
+              <select v-model="form.userId">
+                <option value="">全员广播</option>
+                <option v-for="u in list" :key="u.id" :value="u.id">{{ u.name }}</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">标题</span>
+              <input v-model="form.title" placeholder="请输入消息标题" />
+            </label>
+            <label class="field">
+              <span class="field-label">内容</span>
+              <textarea v-model="form.content" rows="4" placeholder="请输入消息内容"></textarea>
+            </label>
+            <div v-if="formError" class="form-error">{{ formError }}</div>
+            <div class="modal-actions">
+              <button class="pill-btn pill-btn-ghost" @click="closeModal">取消</button>
+              <button class="pill-btn" :disabled="sending" @click="submit">
+                {{ sending ? "发送中…" : "发送" }}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </transition>
-    <transition name="fade">
-      <div v-if="resetOpen" class="modal-mask" @click.self="closeReset">
-        <div class="modal card">
-          <h3 class="card-title">重置密码</h3>
-          <p class="reset-hint">
-            为用户「{{ resetTarget.name }}」设置新密码，提交后该用户所有设备将退出登录。
-          </p>
-          <label class="field">
-            <span class="field-label">新密码（至少 6 位）</span>
-            <input v-model="resetPassword" type="password" placeholder="请输入新密码" />
-          </label>
-          <div v-if="resetError" class="form-error">{{ resetError }}</div>
-          <div class="modal-actions">
-            <button class="pill-btn pill-btn-ghost" @click="closeReset">取消</button>
-            <button class="pill-btn" :disabled="resetting" @click="submitReset">
-              {{ resetting ? "提交中…" : "确认重置" }}
-            </button>
+      </transition>
+    </Teleport>
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="resetOpen" class="modal-mask" @click.self="closeReset">
+          <div class="modal card">
+            <h3 class="card-title">重置密码</h3>
+            <p class="reset-hint">
+              为用户「{{ resetTarget.name }}」设置新密码，提交后该用户所有设备将退出登录。
+            </p>
+            <label class="field">
+              <span class="field-label">新密码（至少 6 位）</span>
+              <input v-model="resetPassword" type="password" placeholder="请输入新密码" />
+            </label>
+            <div v-if="resetError" class="form-error">{{ resetError }}</div>
+            <div class="modal-actions">
+              <button class="pill-btn pill-btn-ghost" @click="closeReset">取消</button>
+              <button class="pill-btn" :disabled="resetting" @click="submitReset">
+                {{ resetting ? "提交中…" : "确认重置" }}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </transition>
+      </transition>
+    </Teleport>
   </div>
 </template>
 

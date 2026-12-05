@@ -8,6 +8,10 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    // 编辑器原子写会生成临时目录；避免 Vite watcher 因 EBUSY 崩溃
+    watch: {
+      ignored: ["**/*.tmpdir/**", "**/.*.tmpdir/**", "**/*.tmp"],
+    },
     proxy: {
       "/api/open-meteo": {
         target: "https://api.open-meteo.com",

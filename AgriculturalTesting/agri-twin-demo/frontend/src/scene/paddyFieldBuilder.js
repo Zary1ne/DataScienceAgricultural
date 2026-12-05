@@ -1,6 +1,8 @@
-﻿import * as THREE from "three";
+import * as THREE from "three";
 import { PLAIN_REGION_CONFIG } from './regionConfigs.ts';
 import { createRiceInstanceBatches } from "./riceInstanceBatches.js";
+import { createBlenderRiceBatches } from "./blenderRiceBatches.js";
+import { getRiceModelSet, onRiceModelsReady } from "./riceModelLoader.js";
 import { PLANTS_PER_PLOT } from "./riceBatchMath.js";
 import {
   createFarmComponentVisual,
@@ -732,6 +734,10 @@ export function createPaddyFieldScene(
     instanced: new Set(),
   };
   let riceBatches;
+  let unsubscribeRiceModels = null;
+  let riceSceneDisposed = false;
+  const totalPlotCount = regions.reduce((total, region) => total + region.cells.length, 0);
+  const loadedRiceModels = previewMode ? null : getRiceModelSet();
   if (previewMode) {
     const previewRoot = new THREE.Group();
     previewRoot.name = 'RicePreviewPlaceholder';
@@ -741,10 +747,33 @@ export function createPaddyFieldScene(
       setGlobalInstanceLimit() {},
       dispose() { previewRoot.clear(); },
     };
-  } else {
-    riceBatches = createRiceInstanceBatches(plotStates, regions);
-    const totalPlotCount = regions.reduce((total, region) => total + region.cells.length, 0);
+  } else if (loadedRiceModels) {
+    // Blender 稻株：按生育期/环境胁迫分档的 GLB 几何
+    riceBatches = createBlenderRiceBatches(
+      plotStates,
+      regions,
+      options.selectedPlotId ?? null,
+      loadedRiceModels
+    );
     riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
+  } else {
+    // GLB 尚未就绪时先用程序化稻株，加载完成后无缝替换
+    riceBatches = createRiceInstanceBatches(plotStates, regions);
+    riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
+    unsubscribeRiceModels = onRiceModelsReady((models) => {
+      if (riceSceneDisposed || !root.parent) return;
+      const upgraded = createBlenderRiceBatches(
+        plotStates,
+        regions,
+        options.selectedPlotId ?? null,
+        models
+      );
+      root.remove(riceBatches.root);
+      riceBatches.dispose();
+      riceBatches = upgraded;
+      riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
+      root.add(riceBatches.root);
+    });
   }
   let simulationAccumulator = 0;
   let elapsedSeconds = 0;
@@ -1020,6 +1049,11 @@ export function createPaddyFieldScene(
       });
     },
     dispose() {
+      riceSceneDisposed = true;
+      if (unsubscribeRiceModels) {
+        unsubscribeRiceModels();
+        unsubscribeRiceModels = null;
+      }
       for (const visual of componentVisuals.values()) {
         if (visual.parent) visual.parent.remove(visual);
         disposeFarmComponentVisual(visual);

@@ -55,6 +55,10 @@ let rainUniforms = null;
 let rainLineCount = 0;
 let rainQualityScale = 1;
 let renderPixelScale = 1;
+// 画质：基础 DPR（受设备像素比与上限约束）与低帧率自适应
+let renderDpr = 1;
+let renderQualityLocked = false;
+let lowFpsSeconds = 0;
 let weatherUpdateAccumulator = 0;
 let cloudGroup = null;
 let cloudMaterial = null;
@@ -543,8 +547,8 @@ function applyWeather() {
 
   scene.background.setHex(isRain ? 0x172431 : isCloudy ? 0x273440 : isWindy ? 0x263645 : 0x344c61);
   scene.fog.color.setHex(isRain ? 0x172431 : isCloudy ? 0x202c36 : isWindy ? 0x1b2b38 : 0x0a0e17);
-  scene.fog.near = isRain ? 28 : isCloudy ? 36 : 40;
-  scene.fog.far = isRain ? 250 : isCloudy ? 290 : 320;
+  scene.fog.near = isRain ? 55 : isCloudy ? 70 : 80;
+  scene.fog.far = isRain ? 300 : isCloudy ? 340 : 380;
   if (starField) starField.visible = false;
   if (!isRain && renderPixelScale !== 1) setRenderPixelScale(1);
 }
@@ -554,7 +558,21 @@ function setRenderPixelScale(scale) {
   const next = THREE.MathUtils.clamp(scale, 0.65, 1);
   if (Math.abs(next - renderPixelScale) < 0.01) return;
   renderPixelScale = next;
-  renderer.setPixelRatio(next);
+  renderer.setPixelRatio(renderDpr * renderPixelScale);
+}
+
+function adjustRenderQuality(fpsValue) {
+  if (!renderer || renderQualityLocked) return;
+  if (fpsValue > 0 && fpsValue < 45) lowFpsSeconds += 1;
+  else lowFpsSeconds = 0;
+  let next = renderDpr;
+  if (lowFpsSeconds >= 3 && renderDpr > 1.25) next = 1.25;
+  else if (lowFpsSeconds >= 6 && renderDpr > 1.0) next = 1.0;
+  if (next !== renderDpr) {
+    renderDpr = next;
+    renderer.setPixelRatio(renderDpr * renderPixelScale);
+    console.info("[render] adaptive DPR", renderDpr);
+  }
 }
 
 function adjustRainQuality(fpsValue) {
@@ -577,7 +595,7 @@ function adjustRainQuality(fpsValue) {
     : fpsValue < 32
       ? 0.84
       : 1;
-  setRenderPixelScale(pixelScale);
+  if (!renderQualityLocked) setRenderPixelScale(pixelScale);
 }
 
 function updateWeatherEffects(t, dt) {
@@ -983,7 +1001,7 @@ function setSelected(id, { focusCamera = true } = {}) {
   label.status = entry.meta?.status || "normal";
   label.visible = true;
   if (focusCamera) {
-    const focusRadius = Math.max(14, Math.min(entry.meta?.widthM ?? 10, entry.meta?.depthM ?? 10) * 1.9);
+    const focusRadius = Math.max(6, Math.min(entry.meta?.widthM ?? 10, entry.meta?.depthM ?? 10) * 0.85);
     transitionCameraTo(
       new THREE.Vector3(worldPosition.x, worldPosition.y + 0.5, worldPosition.z),
       focusRadius,
@@ -1319,22 +1337,26 @@ onMounted(() => {
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0a0e17);
-  scene.fog = new THREE.Fog(0x0a0e17, 120, 320);
+  scene.fog = new THREE.Fog(0x0a0e17, 80, 380);
 
   camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 500);
 
+  renderQualityLocked = new URLSearchParams(window.location.search).get("hq") === "1";
+  renderDpr = renderQualityLocked
+    ? Math.min(window.devicePixelRatio || 1, 2)
+    : Math.min(window.devicePixelRatio || 1, 1.75);
   renderer = new THREE.WebGLRenderer({
-    antialias: false,
+    antialias: true,
     alpha: false,
     powerPreference: "high-performance",
   });
-  // P4 性能优化：pixelRatio 锁 1（GPU 像素量 -75% on HiDPI 屏）
-  renderer.setPixelRatio(1);
+  // 画质：不再把 pixelRatio 锁 1；DPR 上限 1.75，低帧率时自适应降到 1.25 / 1
+  renderer.setPixelRatio(renderDpr);
   renderer.setSize(w, h);
   // P4 性能优化：彻底关阴影（稻田大面积阴影计算极贵）
   renderer.shadowMap.enabled = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.style.display = "block";
   el.appendChild(renderer.domElement);
@@ -1383,6 +1405,11 @@ onMounted(() => {
     if (!nw || !nh) return;
     camera.aspect = nw / nh;
     camera.updateProjectionMatrix();
+    const dprCap = renderQualityLocked
+      ? Math.min(window.devicePixelRatio || 1, 2)
+      : Math.min(window.devicePixelRatio || 1, 1.75);
+    renderDpr = Math.min(renderDpr || dprCap, dprCap);
+    renderer.setPixelRatio(renderDpr * renderPixelScale);
     renderer.setSize(nw, nh);
   });
   resizeObserver.observe(el);
@@ -1400,6 +1427,7 @@ onMounted(() => {
         const fpsValue = Math.round((fpsFrameCount * 1000) / elapsed);
         fps.value = String(fpsValue);
         adjustRainQuality(fpsValue);
+        adjustRenderQuality(fpsValue);
         fpsFrameCount = 0;
         fpsWindowStart = now;
       }

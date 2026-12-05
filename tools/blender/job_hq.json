@@ -1,0 +1,11 @@
+{
+  "diseases": [
+    "bacterial_blight",
+    "blast",
+    "neck_blast",
+    "sheath_blight",
+    "bacterial_streak",
+    "brown_spot",
+    "insect"
+  ]
+}

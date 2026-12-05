@@ -2,6 +2,7 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import router from "./router.js";
 import { logout, notify } from "./store.js";
+import { preloadRiceModels } from "./scene/riceModelLoader.js";
 import "./style.css";
 import "./mossline.css";
 import "./design.css";
@@ -20,3 +21,6 @@ window.addEventListener("agri:unauthorized", async () => {
 });
 
 createApp(App).use(router).mount("#app");
+
+// 预加载 Blender 稻株 GLB；失败时孪生场景继续使用程序化稻株
+preloadRiceModels().catch(() => {});

@@ -162,6 +162,20 @@ npm --prefix .\frontend run test:components
 - 接口仅返回模型分类结果，不评估病害程度；诊断与防治信息用于参考，需结合田间情况复核。
 - **3D 场景**：`src/scene/regionConfigs.ts` 管理地区、格子和独立参数配置；`src/scene/paddyFieldBuilder.js` 构建地形并挂载稻株批次。泥层和田埂使用静态 InstancedMesh 合并，减少地形 draw call。`src/scene/proceduralRiceFactory.js` 实现可替换的 `IPlantFactory` 兼容工厂，并使用轻量 Lambert 顶点色材质；`src/scene/riceInstanceBatches.js` 将种子、主茎、分蘖茎、叶片、穗轴/穗枝和谷粒分别建为全局 InstancedMesh，共享每格 140 个稳定索引槽位。单株 262 三角面，远景每格 60 株、中景 80 株、近景 100 株、选中格 140 株；成熟期会自动补回株数并加宽株形。萌芽期只显示种子，幼苗期叶片从中心逐步展开，分蘖、抽穗和谷粒按生理进度依次出现。全场容量约 183 万三角面。颜色和高度按生长阶段/健康值更新，叶穗通过实例可见属性控制并使用 GPU 风摆，不投射或接收实时阴影。`aVisible` 仍会执行隐藏实例的顶点处理，后续若需进一步降低移动设备负载，应实现真正按格拆分的批次 LOD。选中格的 `PlotCloseup.vue` 使用独立 renderer 和 24 株近景实例，并在参数变化时按需渲染。`farmComponents.js` 以纯逻辑管理插件及其每格唯一性，`farmComponentRates.js` 集中维护天气和组件速率；每秒 tick 将启用组件效果传入无 Three.js 依赖的 `plotSimulation.js`，模拟水位、CO₂ 和温度变化。组件模型由 `farmComponentVisualFactory.js` 独立生成；巡检摄像头和大朋 VR 使用可替换的几何体占位，`ivrMode.ts` 仅预留 `IVRMode` 接口，不接入运行时 VR。对应纯逻辑测试位于 `frontend/tests/riceInstanceBatches.test.js`、`frontend/tests/plotSimulation.test.js` 与 `frontend/tests/farmComponents.test.js`。
 
+## Blender 水稻模型（新增）
+
+孪生场景中的稻株已改为 Blender 5.3 参数化生成的 GLB 模型，按生育期与环境胁迫分档：
+
+- 7 个生育期：发芽、幼苗、分蘖、拔节、抽穗、灌浆、成熟（`frontend/public/models/rice/stages/*.glb`）。
+- 6 个环境胁迫：干旱缺水、涝害积水、低温冷害、高温热害、寡照徒长、倒伏（`frontend/public/models/rice/stress/*.glb`）。
+- 选中地块的近景面板使用同源高精度模型（`stages_detail/`）。
+- 加载失败或尚未就绪时自动回退到原程序化稻株；实例化、LOD、风摆与健康染色逻辑保持不变。
+- 生育期/胁迫选择见 `frontend/src/scene/riceModelCatalog.js`；GLB 加载见 `riceModelLoader.js`；实例批次见 `blenderRiceBatches.js`。
+- 模型源文件、病害 `.blend` 位置、重建命令与验证方式见 [docs/rice-blender-models.md](docs/rice-blender-models.md)。
+
+另交付 7 个病害整株模型（白叶枯病、稻瘟病、穗颈瘟、纹枯病、细菌性条斑病、胡麻叶斑病、虫害），仅作为 Blender 资产，不接入业务：
+`D:\AgriculturalTest\assets\blender\rice_diseases\rice_disease_*.blend`。
+
 ## 数据持久化（MySQL 8.0）
 
 - 连接配置：`backend/.env`（`DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD`），代码中不硬编码密码。

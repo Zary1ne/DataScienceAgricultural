@@ -21,6 +21,8 @@ import {
   createProceduralRicePlant,
   PROCEDURAL_RICE_MODEL_KEY,
 } from "../src/scene/proceduralRiceFactory.js";
+import { createRiceInstanceBatches } from "../src/scene/riceInstanceBatches.js";
+import { buildScenarioRegions } from "../src/scene/scenarioBuilder.js";
 
 test("plant face budget is 390 triangles by component", () => {
   assert.equal(PROCEDURAL_RICE_MODEL_KEY, "rice-programmatic-v1");
@@ -42,6 +44,39 @@ test("plant face budget is 390 triangles by component", () => {
     }
   });
   assert.deepEqual(measured, RICE_PART_FACE_BUDGET);
+});
+
+test("large scenes use a lighter rice prototype without losing all detail", () => {
+  const full = createProceduralRicePlant();
+  const light = createProceduralRicePlant(PROCEDURAL_RICE_MODEL_KEY, { detail: 'low' });
+  const triangles = (group) => {
+    let total = 0;
+    group.traverse((object) => {
+      if (object.isMesh && object.userData.batchPartKey) {
+        total += object.geometry.attributes.position.count / 3;
+      }
+    });
+    return total;
+  };
+  assert.ok(triangles(light) < triangles(full) * 0.75);
+  assert.ok(triangles(light) > triangles(full) * 0.5);
+  light.traverse((object) => {
+    if (!object.isMesh || !object.userData.batchPartKey) return;
+    assert.ok(object.geometry.attributes.position.array.every(Number.isFinite));
+  });
+});
+
+test("50-plot scenes compact rice instance slots to avoid hidden geometry", () => {
+  const regions = buildScenarioRegions([
+    { id: "group-1", terrainKey: "plain", plotCount: 25, areaMu: 1 },
+    { id: "group-2", terrainKey: "hill", plotCount: 25, areaMu: 1 },
+  ]).regions;
+  const batches = createRiceInstanceBatches({}, regions);
+  assert.equal(batches.plantSlotCount, 56);
+  assert.equal(batches.instanceCapacity, 2800);
+  batches.setGlobalInstanceLimit(batches.instanceCapacity);
+  assert.ok([...batches.batches.values()].every(({ mesh }) => mesh.count === 2800));
+  batches.dispose();
 });
 
 test("rice morphology reveals seed, leaves, tillers, panicles and grains by stage", () => {

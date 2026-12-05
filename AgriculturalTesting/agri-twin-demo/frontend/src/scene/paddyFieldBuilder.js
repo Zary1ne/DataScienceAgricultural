@@ -1,7 +1,17 @@
 ﻿import * as THREE from "three";
 import { PLAIN_REGION_CONFIG } from './regionConfigs.ts';
 import { createRiceInstanceBatches } from "./riceInstanceBatches.js";
-import { PLANTS_PER_PLOT } from "./riceBatchMath.js";
+import {
+  PLANTS_PER_PLOT,
+  createPlotPlantLayout,
+  getRicePartVisibility,
+  maturityCompactAt,
+  riceHeightScaleAt,
+} from "./riceBatchMath.js";
+import {
+  ProceduralRiceFactory,
+  PROCEDURAL_RICE_MODEL_KEY,
+} from "./proceduralRiceFactory.js";
 import {
   createFarmComponentVisual,
   disposeFarmComponentVisual,
@@ -10,10 +20,25 @@ import {
 import { ZERO_COMPONENT_EFFECTS } from "./farmComponentRates.js";
 import { GLOBAL_PLOT_ID } from "./farmComponents.js";
 import { getSoilRegionProfile } from "./soilProfiles.js";
+import { applyHydraulicHumidityFeedback } from "./plotSimulation.js";
+import { buildHydrologyNetwork } from "./hydrology.js";
+import { createHydraulicSystem } from "./hydrologySimulation.js";
+import {
+  constrainGlobalPlacement,
+  globalDeviceRotation,
+  isGlobalPlacementAllowed,
+} from "./globalPlacement.js";
+import {
+  createPaddyWaterMaterial,
+  smoothRippleFlow,
+  updatePaddyWaterMaterial,
+} from "./paddyWater.js";
 
 const MUD_LAYER_DEPTH_M = 0.4;
 const SELECTION_RING_CLEARANCE_M = 0.02;
-const LEVEE_HEIGHT_M = 0.4;
+const LEVEE_HEIGHT_M = 0.5;
+const BUND_TOP_RATIO = 0.62;
+const PADDY_WATER_SURFACE_OFFSET_M = 0.012;
 
 function addMesh(parent, geometry, material, x, y, z) {
   const object = new THREE.Mesh(geometry, material);
@@ -24,34 +49,498 @@ function addMesh(parent, geometry, material, x, y, z) {
   return object;
 }
 
-function buildRegion(root, region, plotStates, registry, pickables, resources, previewMode = false, showTerrainDecor = true) {
+function createBundGeometry() {
+  const bottom = 0.5;
+  const top = bottom * BUND_TOP_RATIO;
+  const positions = [
+    -bottom, 0, -0.5, bottom, 0, -0.5, top, 1, -0.5, -top, 1, -0.5,
+    -bottom, 0, 0.5, bottom, 0, 0.5, top, 1, 0.5, -top, 1, 0.5,
+  ];
+  const indices = [
+    0, 1, 2, 0, 2, 3,
+    5, 4, 7, 5, 7, 6,
+    3, 2, 6, 3, 6, 7,
+    4, 0, 3, 4, 3, 7,
+    1, 5, 6, 1, 6, 2,
+    0, 4, 5, 0, 5, 1,
+  ];
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function collectBundSegments(region) {
+  const edgeMap = new Map();
+  const quantize = (value) => Math.round(value * 1000) / 1000;
+  const addEdge = (axis, fixed, start, end, elevationM) => {
+    const a = quantize(Math.min(start, end));
+    const b = quantize(Math.max(start, end));
+    if (b - a < 0.01) return;
+    const f = quantize(fixed);
+    const key = `${axis}:${f}:${a}:${b}`;
+    const existing = edgeMap.get(key);
+    if (existing) {
+      existing.elevations.push(elevationM);
+      return;
+    }
+    edgeMap.set(key, { axis, fixed: f, start: a, end: b, elevations: [elevationM] });
+  };
+
+  for (const cell of region.cells) {
+    const elevationM = Number(cell.elevationM) || 0;
+    const x0 = cell.centerXZ.x - cell.widthM / 2;
+    const x1 = cell.centerXZ.x + cell.widthM / 2;
+    const z0 = cell.centerXZ.z - cell.depthM / 2;
+    const z1 = cell.centerXZ.z + cell.depthM / 2;
+    addEdge('x', z0, x0, x1, elevationM);
+    addEdge('x', z1, x0, x1, elevationM);
+    addEdge('z', x0, z0, z1, elevationM);
+    addEdge('z', x1, z0, z1, elevationM);
+  }
+
+  return [...edgeMap.values()].map((edge) => ({
+    axis: edge.axis,
+    fixed: edge.fixed,
+    start: edge.start,
+    end: edge.end,
+    elevationM: Math.max(...edge.elevations),
+  }));
+}
+
+function addBundNetwork(regionRoot, region, resources) {
+  const segments = collectBundSegments(region);
+  if (!segments.length) return;
+  const bundWidthM = Math.max(0.65, Number(region.leveeWidthM) || 1);
+  const earthGeometry = createBundGeometry();
+  const grassGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const earthMaterial = new THREE.MeshLambertMaterial({ color: 0x6b5b3f });
+  const grassMaterial = new THREE.MeshLambertMaterial({ color: 0x536d38 });
+  const earth = new THREE.InstancedMesh(earthGeometry, earthMaterial, segments.length);
+  const grass = new THREE.InstancedMesh(grassGeometry, grassMaterial, segments.length);
+  const scratch = new THREE.Object3D();
+
+  segments.forEach((segment, index) => {
+    const length = segment.end - segment.start;
+    const midpoint = (segment.start + segment.end) / 2;
+    const x = segment.axis === 'z' ? segment.fixed : midpoint;
+    const z = segment.axis === 'x' ? segment.fixed : midpoint;
+    scratch.position.set(x, segment.elevationM - 0.03, z);
+    scratch.rotation.set(0, segment.axis === 'x' ? Math.PI / 2 : 0, 0);
+    scratch.scale.set(bundWidthM, LEVEE_HEIGHT_M, length + bundWidthM * 0.04);
+    scratch.updateMatrix();
+    earth.setMatrixAt(index, scratch.matrix);
+
+    scratch.position.set(x, segment.elevationM + LEVEE_HEIGHT_M - 0.015, z);
+    scratch.scale.set(bundWidthM * BUND_TOP_RATIO, 0.055, length * 0.97);
+    scratch.updateMatrix();
+    grass.setMatrixAt(index, scratch.matrix);
+  });
+
+  earth.instanceMatrix.needsUpdate = true;
+  grass.instanceMatrix.needsUpdate = true;
+  earth.name = `${region.rootName}_BundEarth`;
+  grass.name = `${region.rootName}_BundGrass`;
+  regionRoot.add(earth, grass);
+  resources.geometries.add(earthGeometry);
+  resources.geometries.add(grassGeometry);
+  resources.materials.add(earthMaterial);
+  resources.materials.add(grassMaterial);
+  resources.instanced.add(earth);
+  resources.instanced.add(grass);
+}
+
+const SITE_PAD_TOP_OFFSET_M = -0.08;
+const SITE_PAD_THICKNESS_M = 0.9;
+const SITE_PAD_MARGIN_X_M = 16;
+const SITE_PAD_MARGIN_Z_M = 12.5;
+
+function addSitePadRing(regionRoot, region, resources) {
+  if (!region.cells.length) return null;
+  const field = {
+    minX: Math.min(...region.cells.map((cell) => cell.centerXZ.x - cell.widthM / 2)),
+    maxX: Math.max(...region.cells.map((cell) => cell.centerXZ.x + cell.widthM / 2)),
+    minZ: Math.min(...region.cells.map((cell) => cell.centerXZ.z - cell.depthM / 2)),
+    maxZ: Math.max(...region.cells.map((cell) => cell.centerXZ.z + cell.depthM / 2)),
+  };
+  const pad = {
+    minX: field.minX - SITE_PAD_MARGIN_X_M,
+    maxX: field.maxX + SITE_PAD_MARGIN_X_M,
+    minZ: field.minZ - SITE_PAD_MARGIN_Z_M,
+    maxZ: field.maxZ + SITE_PAD_MARGIN_Z_M,
+  };
+  const topY = Math.min(...region.cells.map((cell) => Number(cell.elevationM) || 0)) + SITE_PAD_TOP_OFFSET_M;
+  const profile = getSoilRegionProfile(region.key);
+  const topColor = new THREE.Color(profile.layers[0].base).lerp(new THREE.Color(0x526b3d), 0.42);
+  const topMaterial = new THREE.MeshLambertMaterial({ color: topColor });
+  const sideMaterial = new THREE.MeshLambertMaterial({ color: 0x574735 });
+  const materials = [sideMaterial, sideMaterial, topMaterial, sideMaterial, sideMaterial, sideMaterial];
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  resources.geometries.add(geometry);
+  resources.materials.add(topMaterial);
+  resources.materials.add(sideMaterial);
+
+  const segments = [
+    {
+      name: "west",
+      centerX: (pad.minX + field.minX) / 2,
+      centerZ: (pad.minZ + pad.maxZ) / 2,
+      width: field.minX - pad.minX,
+      depth: pad.maxZ - pad.minZ,
+    },
+    {
+      name: "east",
+      centerX: (field.maxX + pad.maxX) / 2,
+      centerZ: (pad.minZ + pad.maxZ) / 2,
+      width: pad.maxX - field.maxX,
+      depth: pad.maxZ - pad.minZ,
+    },
+    {
+      name: "north",
+      centerX: (field.minX + field.maxX) / 2,
+      centerZ: (pad.minZ + field.minZ) / 2,
+      width: field.maxX - field.minX,
+      depth: field.minZ - pad.minZ,
+    },
+    {
+      name: "south",
+      centerX: (field.minX + field.maxX) / 2,
+      centerZ: (field.maxZ + pad.maxZ) / 2,
+      width: field.maxX - field.minX,
+      depth: pad.maxZ - field.maxZ,
+    },
+  ].filter((segment) => segment.width > 0.1 && segment.depth > 0.1);
+
+  const meshes = segments.map((segment) => {
+    const mesh = new THREE.Mesh(geometry, materials);
+    mesh.name = `${region.rootName}_SitePad_${segment.name}`;
+    mesh.position.set(
+      segment.centerX,
+      topY - SITE_PAD_THICKNESS_M / 2,
+      segment.centerZ,
+    );
+    mesh.scale.set(segment.width, SITE_PAD_THICKNESS_M, segment.depth);
+    mesh.userData.isSitePad = true;
+    mesh.userData.groundY = topY;
+    mesh.userData.sitePadBounds = {
+      minX: segment.centerX - segment.width / 2,
+      maxX: segment.centerX + segment.width / 2,
+      minZ: segment.centerZ - segment.depth / 2,
+      maxZ: segment.centerZ + segment.depth / 2,
+    };
+    regionRoot.add(mesh);
+    return mesh;
+  });
+
+  return { meshes, bounds: pad, topY };
+}
+
+function addCanalSegment(parent, resources, options) {
+  const {
+    x, z, axis, length, width, elevationM, boxGeometry, waterGeometry,
+    waterMaterial, bankMaterial, bedMaterial, flowDirection = 1, flowColor = 0xb7efe8,
+  } = options;
+  const group = new THREE.Group();
+  group.name = 'IrrigationCanal';
+  group.position.set(x, elevationM, z);
+  group.rotation.y = axis === 'x' ? Math.PI / 2 : 0;
+
+  const bed = addMesh(group, boxGeometry, bedMaterial, 0, -0.19, 0);
+  bed.scale.set(width, 0.16, length + width * 0.4);
+  for (const side of [-1, 1]) {
+    const bank = addMesh(group, boxGeometry, bankMaterial, side * width * 0.43, -0.055, 0);
+    bank.scale.set(width * 0.22, 0.22, length + width * 0.5);
+  }
+  const water = addMesh(group, waterGeometry, waterMaterial, 0, -0.035, 0);
+  water.scale.set(width * 0.62, 1, length * 0.985);
+  water.renderOrder = 1;
+
+  const flowGeometry = new THREE.PlaneGeometry(0.13, 0.32);
+  flowGeometry.rotateX(-Math.PI / 2);
+  const flowMaterial = new THREE.MeshBasicMaterial({
+    color: flowColor,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const flowCount = Math.max(3, Math.min(10, Math.round(length / 6)));
+  const flowMarkers = new THREE.InstancedMesh(flowGeometry, flowMaterial, flowCount);
+  flowMarkers.name = 'CanalFlowMarkers';
+  flowMarkers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  flowMarkers.frustumCulled = false;
+  flowMarkers.visible = false;
+  group.add(flowMarkers);
+  resources.geometries.add(flowGeometry);
+  resources.materials.add(flowMaterial);
+  resources.instanced.add(flowMarkers);
+
+  parent.add(group);
+  return {
+    group,
+    water,
+    flowMarkers,
+    flowCount,
+    flowLength: length,
+    flowDirection,
+    flowPhase: ((length * 0.17 + width * 1.3) % 1 + 1) % 1,
+  };
+}
+
+function addCanalEndpointGate(parent, resources, point, width, color, name) {
+  const group = new THREE.Group();
+  group.name = name;
+  group.position.set(point.x, point.elevationM || 0, point.z);
+
+  const concreteMaterial = new THREE.MeshLambertMaterial({ color: 0x777668 });
+  const gateMaterial = new THREE.MeshLambertMaterial({
+    color,
+    emissive: 0x000000,
+    emissiveIntensity: 0.8,
+  });
+  const endpointGeometry = new THREE.BoxGeometry(1, 1, 1);
+  for (const side of [-1, 1]) {
+    const pillar = addMesh(group, endpointGeometry, concreteMaterial, side * width * 0.56, 0.2, 0);
+    pillar.scale.set(0.14, 0.52, 0.34);
+  }
+  const beam = addMesh(group, endpointGeometry, concreteMaterial, 0, 0.46, 0);
+  beam.scale.set(width * 1.26, 0.12, 0.34);
+  const gate = addMesh(group, endpointGeometry, gateMaterial, 0, 0.12, 0);
+  gate.scale.set(width * 0.82, 0.3, 0.08);
+  parent.add(group);
+  resources.geometries.add(endpointGeometry);
+  resources.materials.add(concreteMaterial);
+  resources.materials.add(gateMaterial);
+  return { group, gate, material: gateMaterial };
+}
+
+function addHydrologyVisuals(
+  regionRoot,
+  region,
+  network,
+  resources,
+  waterMaterial,
+  boxGeometry,
+  waterGeometry,
+  infrastructureRegistry,
+  infrastructurePickables,
+) {
+  if (!network?.mainCanal || !network?.drainCanal) return;
+  const bedMaterial = new THREE.MeshLambertMaterial({ color: 0x4b4435 });
+  const bankMaterial = new THREE.MeshLambertMaterial({ color: 0x75684a });
+  resources.materials.add(bedMaterial);
+  resources.materials.add(bankMaterial);
+
+  const main = network.mainCanal;
+  const mainVisual = addCanalSegment(regionRoot, resources, {
+    x: main.x,
+    z: (main.zStart + main.zEnd) / 2,
+    axis: 'z',
+    length: main.zEnd - main.zStart,
+    width: main.widthM,
+    elevationM: main.elevationM,
+    boxGeometry,
+    waterGeometry,
+    waterMaterial,
+    bedMaterial,
+    bankMaterial,
+    flowDirection: -1,
+  });
+  const drain = network.drainCanal;
+  const drainVisual = addCanalSegment(regionRoot, resources, {
+    x: drain.x,
+    z: (drain.zStart + drain.zEnd) / 2,
+    axis: 'z',
+    length: drain.zEnd - drain.zStart,
+    width: drain.widthM,
+    elevationM: drain.elevationM,
+    boxGeometry,
+    waterGeometry,
+    waterMaterial,
+    bedMaterial,
+    bankMaterial,
+    flowDirection: 1,
+    flowColor: 0xe3b05f,
+  });
+  const sourceEndpoint = addCanalEndpointGate(
+    regionRoot,
+    resources,
+    network.source,
+    main.widthM,
+    0x58c7bd,
+    `${region.rootName}_SourceIntake`,
+  );
+  const outfallEndpoint = addCanalEndpointGate(
+    regionRoot,
+    resources,
+    network.outfall,
+    drain.widthM,
+    0xd7a14e,
+    `${region.rootName}_OutfallGate`,
+  );
+  const sourceInfrastructureId = `${region.id}:source-intake`;
+  const outfallInfrastructureId = `${region.id}:outfall-gate`;
+  sourceEndpoint.group.userData.infrastructureId = sourceInfrastructureId;
+  outfallEndpoint.group.userData.infrastructureId = outfallInfrastructureId;
+  infrastructureRegistry.set(sourceInfrastructureId, {
+    id: sourceInfrastructureId,
+    kind: 'source-intake',
+    regionId: region.id,
+  });
+  infrastructureRegistry.set(outfallInfrastructureId, {
+    id: outfallInfrastructureId,
+    kind: 'outfall-gate',
+    regionId: region.id,
+  });
+  infrastructurePickables.push(sourceEndpoint.group, outfallEndpoint.group);
+
+  const branchVisuals = [];
+  for (const branch of network.branches) {
+    const length = Math.max(0.5, Math.abs(branch.to.x - branch.from.x));
+    const visual = addCanalSegment(regionRoot, resources, {
+      x: (branch.from.x + branch.to.x) / 2,
+      z: branch.to.z,
+      axis: 'x',
+      length,
+      width: branch.widthM,
+      elevationM: branch.elevationM,
+      boxGeometry,
+      waterGeometry,
+      waterMaterial,
+      bedMaterial,
+      bankMaterial,
+      flowDirection: 1,
+    });
+    branchVisuals.push({ row: String(branch.row), ...visual });
+  }
+
+  const gateGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const gateMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const gates = new THREE.InstancedMesh(gateGeometry, gateMaterial, region.cells.length * 2);
+  const scratch = new THREE.Object3D();
+  const gateEntries = [];
+  const gateInstanceIds = [];
+  let gateIndex = 0;
+  for (const cell of region.cells) {
+    const y = (Number(cell.elevationM) || 0) + LEVEE_HEIGHT_M * 0.52;
+    const entries = { plotId: cell.id, inletIndex: gateIndex, outletIndex: gateIndex + 1 };
+    for (const [side, gate] of [[-1, 'inlet'], [1, 'outlet']]) {
+      scratch.position.set(cell.centerXZ.x + side * cell.widthM / 2, y, cell.centerXZ.z);
+      scratch.rotation.set(0, 0, 0);
+      scratch.scale.set(0.2, 0.28, 0.62);
+      scratch.updateMatrix();
+      gates.setMatrixAt(gateIndex, scratch.matrix);
+      const infrastructureId = `${cell.id}:${gate}`;
+      gateInstanceIds[gateIndex] = infrastructureId;
+      infrastructureRegistry.set(infrastructureId, {
+        id: infrastructureId,
+        kind: 'plot-gate',
+        gate,
+        regionId: region.id,
+        plotId: cell.id,
+        plotName: cell.displayName || `${region.name} ${cell.row}行${cell.column}列`,
+        row: cell.row,
+        column: cell.column,
+      });
+      gateIndex += 1;
+    }
+    gateEntries.push(entries);
+  }
+  gates.instanceMatrix.needsUpdate = true;
+  gates.name = `${region.rootName}_WaterGates`;
+  gates.userData.infrastructureInstanceIds = gateInstanceIds;
+  regionRoot.add(gates);
+  infrastructurePickables.push(gates);
+  resources.geometries.add(gateGeometry);
+  resources.materials.add(gateMaterial);
+  resources.instanced.add(gates);
+  return {
+    mainVisual,
+    drainVisual,
+    mainWater: mainVisual.water,
+    drainWater: drainVisual.water,
+    branches: branchVisuals,
+    gates,
+    gateEntries: gateEntries,
+    sourceEndpoint,
+    outfallEndpoint,
+  };
+}
+
+function buildRegion(
+  root,
+  region,
+  plotStates,
+  registry,
+  pickables,
+  resources,
+  infrastructureRegistry,
+  infrastructurePickables,
+  previewMode = false,
+  showTerrainDecor = true,
+  waterDetailMode = 'high',
+) {
   const regionRoot = new THREE.Group();
   regionRoot.name = region.rootName;
   regionRoot.position.set(region.originXZ.x, 0, region.originXZ.z);
   root.add(regionRoot);
+  const hydrology = buildHydrologyNetwork(region);
 
   const mudMaterial = new THREE.MeshLambertMaterial({
-    color: 0x594432,
+    color: 0x403126,
   });
-  const leveeMaterial = new THREE.MeshLambertMaterial({
-    color: 0x81704e,
-  });
-  const waterMaterial = new THREE.MeshLambertMaterial({
-    color: 0x48a9c5,
-    transparent: true,
-    opacity: 0.76,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+  const waterMaterial = createPaddyWaterMaterial();
+  const plotWaterMaterial = createPaddyWaterMaterial({ detail: waterDetailMode });
   resources.materials.add(mudMaterial);
-  resources.materials.add(leveeMaterial);
   resources.materials.add(waterMaterial);
+  resources.materials.add(plotWaterMaterial);
 
   const mudGeometry = new THREE.BoxGeometry(1, MUD_LAYER_DEPTH_M, 1);
-  const waterGeometry = new THREE.PlaneGeometry(1, 1);
+  const waterGeometry = new THREE.PlaneGeometry(1, 1, 12, 12);
   waterGeometry.rotateX(-Math.PI / 2);
+  const canalBoxGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const inletJetGeometry = new THREE.CylinderGeometry(0.055, 0.14, 0.68, 8, 1, true);
+  const inletRippleGeometry = new THREE.RingGeometry(0.1, 0.34, 22);
+  const outletRippleGeometry = new THREE.RingGeometry(0.12, 0.36, 24, 1, 0, Math.PI * 1.55);
+  inletRippleGeometry.rotateX(-Math.PI / 2);
+  outletRippleGeometry.rotateX(-Math.PI / 2);
+  const inletJetMaterial = new THREE.MeshBasicMaterial({
+    color: 0x8ce9de,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const inletRippleMaterial = new THREE.MeshBasicMaterial({
+    color: 0x7fe4d9,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const outletRippleMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe2b365,
+    transparent: true,
+    opacity: 0.46,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
   resources.geometries.add(mudGeometry);
   resources.geometries.add(waterGeometry);
+  resources.geometries.add(canalBoxGeometry);
+  resources.geometries.add(inletJetGeometry);
+  resources.geometries.add(inletRippleGeometry);
+  resources.geometries.add(outletRippleGeometry);
+  resources.materials.add(inletJetMaterial);
+  resources.materials.add(inletRippleMaterial);
+  resources.materials.add(outletRippleMaterial);
 
   const scratchObject = new THREE.Object3D();
   const mudInstances = new THREE.InstancedMesh(mudGeometry, mudMaterial, region.cells.length);
@@ -80,11 +569,60 @@ function buildRegion(root, region, plotStates, registry, pickables, resources, p
     mudIndex += 1;
 
     // The plot group's Y is the mud surface, so world water Y is mud Y plus waterLevelCm / 100.
-    const waterY = params.waterLevelCm / 100;
-    const water = addMesh(plotGroup, waterGeometry, waterMaterial, 0, waterY, 0);
-    water.scale.set(cell.widthM, cell.depthM, 1);
+    const waterY = params.waterLevelCm / 100 + PADDY_WATER_SURFACE_OFFSET_M;
+    const waterPhase = (Number(cell.row) * 0.73 + Number(cell.column) * 1.17) % (Math.PI * 2);
+    const water = addMesh(plotGroup, waterGeometry, plotWaterMaterial, 0, waterY, 0);
+    water.userData.renderPhase = waterPhase;
+    water.userData.renderWaveScale = 0.82 + ((Number(cell.row) + Number(cell.column)) % 5) * 0.055;
+    water.userData.inletFlowVisual = 0;
+    water.userData.outletFlowVisual = 0;
+    water.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
+      const uniforms = material.userData.waterUniforms;
+      if (!uniforms) return;
+      uniforms.uPhase.value = water.userData.renderPhase;
+      uniforms.uWaveScale.value = water.userData.renderWaveScale;
+      uniforms.uInletFlow.value = water.userData.inletFlowVisual;
+      uniforms.uOutletFlow.value = water.userData.outletFlowVisual;
+    };
+    const waterInset = Math.max(0.24, (Number(region.leveeWidthM) || 1) * 0.44);
+    water.scale.set(
+      Math.max(1, cell.widthM - waterInset * 2),
+      1,
+      Math.max(1, cell.depthM - waterInset * 2),
+    );
     water.userData.objectId = cell.id;
     pickables.push(water);
+
+    const inletJet = addMesh(
+      plotGroup,
+      inletJetGeometry,
+      inletJetMaterial,
+      -cell.widthM / 2 + 0.34,
+      waterY + 0.28,
+      0,
+    );
+    inletJet.rotation.z = -0.2;
+    inletJet.visible = false;
+    const inletRipple = addMesh(
+      plotGroup,
+      inletRippleGeometry,
+      inletRippleMaterial,
+      -cell.widthM / 2 + 0.5,
+      waterY + 0.004,
+      0,
+    );
+    inletRipple.visible = false;
+    inletRipple.renderOrder = 2;
+    const outletVortex = addMesh(
+      plotGroup,
+      outletRippleGeometry,
+      outletRippleMaterial,
+      cell.widthM / 2 - 0.5,
+      waterY + 0.004,
+      0,
+    );
+    outletVortex.visible = false;
+    outletVortex.renderOrder = 2;
 
     const metrics = [
       { label: "水位", value: params.waterLevelCm, unit: "cm" },
@@ -100,6 +638,11 @@ function buildRegion(root, region, plotStates, registry, pickables, resources, p
       group: plotGroup,
       top: waterY + SELECTION_RING_CLEARANCE_M,
       waterMesh: water,
+      waterMaterial: plotWaterMaterial,
+      inletJet,
+      inletRipple,
+      outletVortex,
+      waterFlow: null,
       targetWaterY: waterY,   // P4: 目标水位，用于 lerp 平滑过渡
       meta: {
         id: cell.id,
@@ -117,45 +660,35 @@ function buildRegion(root, region, plotStates, registry, pickables, resources, p
         plantCountTarget: cell.plantCountTarget,
         plantModelKey: cell.plantModelKey,
         metrics,
+        waterSupply: hydrology.plotConnections[cell.id] || null,
       },
     });
   });
   mudInstances.instanceMatrix.needsUpdate = true;
   regionRoot.add(mudInstances);
 
-  const leveeGeometry = new THREE.BoxGeometry(1, 1, 1);
-  resources.geometries.add(leveeGeometry);
-  const levees = new THREE.InstancedMesh(leveeGeometry, leveeMaterial, region.cells.length * 4);
-  levees.name = `${region.rootName}_PlotLevees`;
-  levees.castShadow = false;
-  levees.receiveShadow = false;
-  levees.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-  resources.instanced.add(levees);
-
-  let leveeIndex = 0;
-  for (const cell of region.cells) {
-    const { x, z } = cell.centerXZ;
-    const halfWidth = cell.widthM / 2;
-    const halfDepth = cell.depthM / 2;
-    const y = (cell.elevationM ?? 0) + LEVEE_HEIGHT_M / 2 - 0.04;
-    const strips = [
-      { x: x - halfWidth, z, sx: region.leveeWidthM, sz: cell.depthM + region.leveeWidthM },
-      { x: x + halfWidth, z, sx: region.leveeWidthM, sz: cell.depthM + region.leveeWidthM },
-      { x, z: z - halfDepth, sx: cell.widthM + region.leveeWidthM, sz: region.leveeWidthM },
-      { x, z: z + halfDepth, sx: cell.widthM + region.leveeWidthM, sz: region.leveeWidthM },
-    ];
-    for (const strip of strips) {
-      scratchObject.position.set(strip.x, y, strip.z);
-      scratchObject.rotation.set(0, 0, 0);
-      scratchObject.scale.set(strip.sx, LEVEE_HEIGHT_M, strip.sz);
-      scratchObject.updateMatrix();
-      levees.setMatrixAt(leveeIndex, scratchObject.matrix);
-      leveeIndex += 1;
-    }
-  }
-  levees.instanceMatrix.needsUpdate = true;
-  regionRoot.add(levees);
+  addBundNetwork(regionRoot, region, resources);
+  const sitePad = addSitePadRing(regionRoot, region, resources);
+  const hydraulicVisuals = addHydrologyVisuals(
+    regionRoot,
+    region,
+    hydrology,
+    resources,
+    waterMaterial,
+    canalBoxGeometry,
+    waterGeometry,
+    infrastructureRegistry,
+    infrastructurePickables,
+  );
   if (!previewMode && showTerrainDecor) buildTerrainDecor(regionRoot, region, resources);
+  return {
+    waterMaterial,
+    waterMaterials: [waterMaterial, plotWaterMaterial],
+    hydrology,
+    hydraulicVisuals,
+    regionRoot,
+    sitePad,
+  };
 }
 
 function addTerrainMesh(parent, geometry, material, position, scale, rotationY = 0) {
@@ -706,6 +1239,498 @@ function addSoilMonolith(root, resources, bounds, regionKey = 'plain') {
   return { group, soilPickables };
 }
 
+function addGlobalSoilBase(root, resources, bounds, regionKey = 'plain') {
+  const margin = 20;
+  const width = Math.max(150, bounds.maxX - bounds.minX + margin * 2);
+  const depth = Math.max(96, bounds.maxZ - bounds.minZ + margin * 2);
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerZ = (bounds.minZ + bounds.maxZ) / 2;
+  const profile = getSoilRegionProfile(regionKey);
+  const totalCm = Math.max(1, profile.layers.at(-1).depthCm[1]);
+  const visualDepthM = 3.2;
+  const topY = -0.6;
+  const group = new THREE.Group();
+  group.name = "GlobalSoilBase";
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  resources.geometries.add(box);
+  const soilPickables = [];
+  let cursorY = topY;
+  profile.layers.forEach((layer) => {
+    const thicknessCm = Math.max(1, layer.depthCm[1] - layer.depthCm[0]);
+    const height = Math.max(0.08, visualDepthM * thicknessCm / totalCm);
+    const material = new THREE.MeshLambertMaterial({
+      color: layer.base,
+      flatShading: true,
+    });
+    const mesh = new THREE.Mesh(box, material);
+    mesh.name = `GlobalSoilLayer_${layer.key}`;
+    mesh.position.set(centerX, cursorY - height / 2, centerZ);
+    mesh.scale.set(width, height, depth);
+    mesh.userData.soilLayer = soilLayerInfo(profile, layer);
+    mesh.userData.isGlobalSoilBase = true;
+    group.add(mesh);
+    soilPickables.push(mesh);
+    resources.materials.add(material);
+    cursorY -= height;
+  });
+  root.add(group);
+  return { group, soilPickables };
+}
+
+const SOIL_BOX_VISUAL_DEPTH_M = 3.2;
+const SOIL_BOX_TOP_OFFSET_M = -0.58;
+const SOIL_BOX_FOOTPRINT_SCALE = 0.78;
+const SOIL_INSPECTION_DEPTH_M = 3.2;
+const SOIL_INSPECTION_TARGET_Y_M = 3.9;
+const SOIL_INSPECTION_GAP_M = 0.2;
+const SOIL_INSPECTION_BASE_SCALE = 1.15;
+const SOIL_INSPECTION_MIN_SCALE = 0.65;
+const SOIL_INSPECTION_MAX_SCALE = 2.4;
+
+function soilLayerVisualMetrics(profile, layerIndex, totalHeight, gap = 0) {
+  const totalCm = Math.max(1, profile.totalDepthCm || 1);
+  let topOffset = 0;
+  for (let index = 0; index <= layerIndex; index += 1) {
+    const layer = profile.layers[index];
+    const height = Math.max(0.04, totalHeight * layer.thicknessCm / totalCm);
+    if (index === layerIndex) {
+      return { topOffset, height, centerY: -(topOffset + height / 2) };
+    }
+    topOffset += height + gap;
+  }
+  return { topOffset: 0, height: 0.04, centerY: -0.02 };
+}
+
+const PARCEL_RICE_COUNT = 36;
+
+function selectedRiceColor(partKey, progress) {
+  if (partKey === "seed") return new THREE.Color(0xc9a55a);
+  if (partKey === "panicle") return new THREE.Color(0xc7b455);
+  if (partKey === "grains") return new THREE.Color(0xd8bd62);
+  const maturity = THREE.MathUtils.clamp(progress / 100, 0, 1);
+  return new THREE.Color().setHSL(0.29 - maturity * 0.08, 0.48, 0.38 + maturity * 0.08);
+}
+
+function createSelectedParcelRice(plotId, state, widthM, depthM) {
+  const progress = THREE.MathUtils.clamp(
+    Number.isFinite(state?.physiologicalProgress) ? state.physiologicalProgress : 35,
+    0,
+    100,
+  );
+  const factory = new ProceduralRiceFactory();
+  const prototype = factory.createPlant(PROCEDURAL_RICE_MODEL_KEY, { detail: "high" });
+  const prototypeMeshes = [];
+  prototype.traverse((object) => {
+    if (object.isMesh && object.userData.batchPartKey) prototypeMeshes.push(object);
+  });
+  const layout = createPlotPlantLayout(
+    plotId,
+    PARCEL_RICE_COUNT,
+    widthM * 0.86,
+    depthM * 0.86,
+    0.34,
+    0.24,
+  );
+  const visibility = getRicePartVisibility(progress);
+  const heightScale = riceHeightScaleAt(progress);
+  const compact = maturityCompactAt(progress);
+  const group = new THREE.Group();
+  group.name = `SelectedParcelRice_${plotId}`;
+  const materials = [];
+  const geometries = [];
+  const scratch = new THREE.Object3D();
+
+  prototypeMeshes.forEach((prototypeMesh) => {
+    const partKey = prototypeMesh.userData.batchPartKey;
+    const material = new THREE.MeshLambertMaterial({
+      color: selectedRiceColor(partKey, progress),
+      vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+    const batch = new THREE.InstancedMesh(
+      prototypeMesh.geometry,
+      material,
+      PARCEL_RICE_COUNT,
+    );
+    batch.name = `SelectedParcelRice_${plotId}_${partKey}`;
+    batch.visible = visibility[partKey] !== false;
+    batch.frustumCulled = false;
+    layout.forEach((plant, index) => {
+      scratch.position.set(plant.x, 0.015, plant.z);
+      scratch.rotation.set(plant.tiltX, plant.yaw, plant.tiltZ);
+      scratch.scale.set(
+        (1.02 + plant.height * 0.14) * (1 + compact * 0.08),
+        plant.height * heightScale,
+        (1.02 + plant.height * 0.14) * (1 + compact * 0.08),
+      );
+      scratch.updateMatrix();
+      batch.setMatrixAt(index, scratch.matrix);
+    });
+    batch.instanceMatrix.needsUpdate = true;
+    group.add(batch);
+    materials.push(material);
+    geometries.push(prototypeMesh.geometry);
+  });
+
+  return { group, materials, geometries };
+}
+
+function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resources) {
+  const boxGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const edgeGeometry = new THREE.EdgesGeometry(boxGeometry);
+  resources.geometries.add(boxGeometry);
+  resources.geometries.add(edgeGeometry);
+
+  const pickables = [];
+  const records = new Map();
+  const scratch = new THREE.Object3D();
+  const scratchColor = new THREE.Color();
+  const dimmedColor = new THREE.Color(0x4d5955);
+  const hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  const edgeMaterial = new THREE.LineBasicMaterial({
+    color: 0x93d7c5,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+  });
+  resources.materials.add(edgeMaterial);
+  let selection = null;
+
+  for (const region of regions) {
+    const regionRoot = regionRoots.get(region.id);
+    if (!regionRoot) continue;
+    const items = region.cells
+      .map((cell) => ({ cell, profile: plotStates[cell.id]?.soil || null }))
+      .filter((item) => item.profile?.layers?.length);
+    if (!items.length) continue;
+    const layerCount = Math.max(...items.map((item) => item.profile.layers.length));
+
+    for (let layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
+      const layerItems = items.filter((item) => item.profile.layers[layerIndex]);
+      if (!layerItems.length) continue;
+      const material = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        flatShading: true,
+      });
+      resources.materials.add(material);
+      const mesh = new THREE.InstancedMesh(boxGeometry, material, layerItems.length);
+      mesh.name = `${region.rootName}_PlotSoilLayer_${layerIndex}`;
+      mesh.frustumCulled = false;
+      mesh.userData.isPlotSoilOverview = true;
+      mesh.userData.soilInstanceLookup = [];
+
+      layerItems.forEach((item, instanceIndex) => {
+        const { cell, profile } = item;
+        const layer = profile.layers[layerIndex];
+        const metrics = soilLayerVisualMetrics(
+          profile,
+          layerIndex,
+          SOIL_BOX_VISUAL_DEPTH_M,
+        );
+        scratch.position.set(
+          cell.centerXZ.x,
+          cell.elevationM + SOIL_BOX_TOP_OFFSET_M + metrics.centerY,
+          cell.centerXZ.z,
+        );
+        scratch.rotation.set(0, 0, 0);
+        scratch.scale.set(
+          cell.widthM * SOIL_BOX_FOOTPRINT_SCALE,
+          metrics.height,
+          cell.depthM * SOIL_BOX_FOOTPRINT_SCALE,
+        );
+        scratch.updateMatrix();
+        mesh.setMatrixAt(instanceIndex, scratch.matrix);
+        mesh.setColorAt(instanceIndex, scratchColor.set(layer.color));
+        mesh.userData.soilInstanceLookup[instanceIndex] = {
+          plotId: cell.id,
+          layer,
+        };
+
+        const record = records.get(cell.id) || {
+          cell,
+          profile,
+          regionRoot,
+          instances: [],
+        };
+        record.instances.push({
+          mesh,
+          instanceIndex,
+          matrix: scratch.matrix.clone(),
+          color: new THREE.Color(layer.color),
+        });
+        records.set(cell.id, record);
+      });
+
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      regionRoot.add(mesh);
+      pickables.push(mesh);
+      resources.instanced.add(mesh);
+    }
+  }
+
+  function setOverviewVisible(record, visible) {
+    for (const instance of record.instances) {
+      instance.mesh.setMatrixAt(
+        instance.instanceIndex,
+        visible ? instance.matrix : hiddenMatrix,
+      );
+      instance.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  function setOverviewDimmed(activePlotId = null) {
+    for (const [plotId, record] of records) {
+      const dimmed = Boolean(activePlotId) && plotId !== activePlotId;
+      for (const instance of record.instances) {
+        instance.mesh.setColorAt(
+          instance.instanceIndex,
+          dimmed
+            ? scratchColor.copy(instance.color).lerp(dimmedColor, 0.58)
+            : instance.color,
+        );
+        instance.mesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  function applySelectionLayerPositions(section, gap) {
+    const topShift = Math.max(0, section.layers.length - 1) * gap;
+    for (const layer of section.layers) {
+      layer.mesh.position.y = layer.centerY + (section.layers.length - 1 - layer.index) * gap;
+    }
+    if (section.surfaceGroup) section.surfaceGroup.position.y = topShift;
+  }
+
+  function clearSelection() {
+    if (!selection) return;
+    setOverviewVisible(selection.record, true);
+    setOverviewDimmed(null);
+    if (selection.group.parent) selection.group.parent.remove(selection.group);
+    selection.layers.forEach((layer) => layer.mesh.material.dispose());
+    selection.extraMaterials?.forEach((material) => material.dispose());
+    selection.extraGeometries?.forEach((geometry) => geometry.dispose());
+    selection.pickables.forEach((mesh) => {
+      const index = pickables.indexOf(mesh);
+      if (index >= 0) pickables.splice(index, 1);
+    });
+    selection = null;
+  }
+
+  function selectPlot(plotId) {
+    if (selection?.plotId === plotId) return true;
+    clearSelection();
+    const record = records.get(plotId);
+    if (!record) return false;
+
+    setOverviewVisible(record, false);
+    const group = new THREE.Group();
+    group.name = `SelectedPlotSoil_${plotId}`;
+    group.position.set(
+      record.cell.centerXZ.x,
+      record.cell.elevationM + SOIL_BOX_TOP_OFFSET_M,
+      record.cell.centerXZ.z,
+    );
+    group.scale.setScalar(1);
+    const layers = [];
+    const selectionPickables = [];
+    const extraMaterials = [];
+    const extraGeometries = [];
+    record.profile.layers.forEach((layer, index) => {
+      const metrics = soilLayerVisualMetrics(
+        record.profile,
+        index,
+        SOIL_INSPECTION_DEPTH_M,
+      );
+      const material = new THREE.MeshLambertMaterial({
+        color: new THREE.Color(layer.color),
+        flatShading: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      const mesh = new THREE.Mesh(boxGeometry, material);
+      mesh.name = `SelectedSoilLayer_${plotId}_${layer.key}`;
+      mesh.scale.set(
+        record.cell.widthM * 0.9,
+        metrics.height,
+        record.cell.depthM * 0.9,
+      );
+      mesh.position.y = metrics.centerY;
+      mesh.userData.plotId = plotId;
+      mesh.userData.soilLayer = layer;
+      mesh.userData.isPlotSoilInspectionLayer = true;
+      group.add(mesh);
+      selectionPickables.push(mesh);
+      pickables.push(mesh);
+
+      const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+      mesh.add(outline);
+      layers.push({ mesh, index, centerY: metrics.centerY });
+    });
+
+    const parcelWidth = record.cell.widthM * 0.9;
+    const parcelDepth = record.cell.depthM * 0.9;
+    const topLayer = record.profile.layers[0];
+    const topMaterial = new THREE.MeshLambertMaterial({ color: topLayer.color });
+    const waterMaterial = new THREE.MeshBasicMaterial({
+      color: 0x5eb6c1,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const bundMaterial = new THREE.MeshLambertMaterial({ color: 0x6f6046 });
+    extraMaterials.push(topMaterial, waterMaterial, bundMaterial);
+
+    const surfaceGroup = new THREE.Group();
+    surfaceGroup.name = `SelectedParcelSurface_${plotId}`;
+    group.add(surfaceGroup);
+
+    const cap = new THREE.Mesh(boxGeometry, topMaterial);
+    cap.name = `SelectedPlotSurface_${plotId}`;
+    cap.scale.set(parcelWidth, 0.12, parcelDepth);
+    cap.position.y = 0.06;
+    surfaceGroup.add(cap);
+
+    const waterGeometry = new THREE.PlaneGeometry(parcelWidth * 0.86, parcelDepth * 0.86);
+    waterGeometry.rotateX(-Math.PI / 2);
+    extraGeometries.push(waterGeometry);
+    const water = new THREE.Mesh(waterGeometry, waterMaterial);
+    water.position.y = 0.125;
+    surfaceGroup.add(water);
+
+    const bundHeight = 0.18;
+    const bundWidth = 0.28;
+    [
+      { x: 0, z: -parcelDepth / 2, sx: parcelWidth, sz: bundWidth },
+      { x: 0, z: parcelDepth / 2, sx: parcelWidth, sz: bundWidth },
+      { x: -parcelWidth / 2, z: 0, sx: bundWidth, sz: parcelDepth },
+      { x: parcelWidth / 2, z: 0, sx: bundWidth, sz: parcelDepth },
+    ].forEach((bund) => {
+      const mesh = new THREE.Mesh(boxGeometry, bundMaterial);
+      mesh.position.set(bund.x, 0.09, bund.z);
+      mesh.scale.set(bund.sx, bundHeight, bund.sz);
+      surfaceGroup.add(mesh);
+    });
+
+    const parcelRice = createSelectedParcelRice(
+      plotId,
+      plotStates[plotId],
+      parcelWidth,
+      parcelDepth,
+    );
+    parcelRice.group.position.y = 0.14;
+    surfaceGroup.add(parcelRice.group);
+    extraMaterials.push(...parcelRice.materials);
+    extraGeometries.push(...parcelRice.geometries);
+
+    record.regionRoot.add(group);
+    selection = {
+      plotId,
+      record,
+      group,
+      layers,
+      pickables: selectionPickables,
+      currentY: group.position.y,
+      targetY: record.cell.elevationM + SOIL_INSPECTION_TARGET_Y_M,
+      currentGap: 0,
+      targetGap: 0,
+      currentScale: 1,
+      targetScale: SOIL_INSPECTION_BASE_SCALE,
+      layersExpanded: false,
+      surfaceGroup,
+      extraMaterials,
+      extraGeometries,
+    };
+    setOverviewDimmed(plotId);
+    return true;
+  }
+
+  function adjustSelectionScale(factor) {
+    if (!selection) return false;
+    const numeric = Number(factor);
+    if (!Number.isFinite(numeric) || numeric <= 0) return false;
+    selection.targetScale = THREE.MathUtils.clamp(
+      selection.targetScale * numeric,
+      SOIL_INSPECTION_MIN_SCALE,
+      SOIL_INSPECTION_MAX_SCALE,
+    );
+    return true;
+  }
+
+  function resetSelectionScale() {
+    if (!selection) return false;
+    selection.targetScale = SOIL_INSPECTION_BASE_SCALE;
+    return true;
+  }
+
+  function setSelectionLayersExpanded(expanded) {
+    if (!selection) return false;
+    selection.layersExpanded = Boolean(expanded);
+    selection.targetGap = selection.layersExpanded ? SOIL_INSPECTION_GAP_M : 0;
+    return true;
+  }
+
+  function getSelectionPose() {
+    if (!selection) return null;
+    const surfacePoint = new THREE.Vector3(
+      0,
+      (selection.surfaceGroup?.position.y || 0) + 0.32,
+      0,
+    );
+    selection.group.localToWorld(surfacePoint);
+    return {
+      plotId: selection.plotId,
+      x: surfacePoint.x,
+      y: surfacePoint.y,
+      z: surfacePoint.z,
+      widthM: selection.record.cell.widthM * 0.9 * selection.group.scale.x,
+      depthM: selection.record.cell.depthM * 0.9 * selection.group.scale.z,
+    };
+  }
+
+  function getSelectionTargetPose() {
+    if (!selection) return null;
+    const point = selection.group.getWorldPosition(new THREE.Vector3());
+    return {
+      plotId: selection.plotId,
+      x: point.x,
+      y: selection.record.cell.elevationM +
+        SOIL_INSPECTION_TARGET_Y_M -
+        SOIL_INSPECTION_DEPTH_M * SOIL_INSPECTION_BASE_SCALE / 2,
+      z: point.z,
+      widthM: selection.record.cell.widthM * 0.9 * SOIL_INSPECTION_BASE_SCALE,
+      depthM: selection.record.cell.depthM * 0.9 * SOIL_INSPECTION_BASE_SCALE,
+    };
+  }
+
+  function update(dt) {
+    if (!selection) return;
+    const lerp = Math.min(1, Math.max(0.05, dt * 4.2));
+    selection.currentY += (selection.targetY - selection.currentY) * lerp;
+    selection.currentGap += (selection.targetGap - selection.currentGap) * lerp;
+    selection.currentScale += (selection.targetScale - selection.currentScale) * lerp;
+    selection.group.position.y = selection.currentY;
+    selection.group.scale.setScalar(selection.currentScale);
+    applySelectionLayerPositions(selection, selection.currentGap);
+  }
+
+  return {
+    pickables,
+    selectPlot,
+    clearSelection,
+    adjustSelectionScale,
+    resetSelectionScale,
+    expandSelectedSoilLayers: () => setSelectionLayersExpanded(true),
+    collapseSelectedSoilLayers: () => setSelectionLayersExpanded(false),
+    isSelectedSoilExpanded: () => Boolean(selection?.layersExpanded),
+    getSelectionPose,
+    getSelectionTargetPose,
+    update,
+    getSelectedPlotId: () => selection?.plotId || null,
+  };
+}
+
 export function createPaddyFieldScene(
   plotStates = {},
   componentManager = null,
@@ -713,6 +1738,8 @@ export function createPaddyFieldScene(
   options = {}
 ) {
   const regions = Array.isArray(regionOrRegions) ? regionOrRegions : [regionOrRegions];
+  const totalPlotCount = regions.reduce((total, region) => total + region.cells.length, 0);
+  const waterDetailMode = totalPlotCount > 25 ? 'low' : 'high';
   const previewMode = Boolean(options.previewMode);
   const soilProfileMode = Boolean(options.soilProfileMode);
   let currentSoilProfileKey = options.soilProfileKey || 'plain';
@@ -723,7 +1750,20 @@ export function createPaddyFieldScene(
   const componentRegistry = new Map();
   const pickables = [];
   const componentPickables = [];
+  const infrastructurePickables = [];
+  const infrastructureRegistry = new Map();
   let soilPickables = [];
+  let soilBoxSystem = null;
+  const paddyWaterMaterials = [];
+  const hydrologyNetworks = {};
+  const hydraulicBindings = [];
+  const regionRoots = new Map();
+  const sitePads = [];
+  const manualGateModes = new Map();
+  const globalWaterGateState = {
+    intakeOpen: true,
+    outfallOpen: true,
+  };
   const componentVisuals = new Map();
   const resources = {
     geometries: new Set(),
@@ -743,8 +1783,7 @@ export function createPaddyFieldScene(
     };
   } else {
     riceBatches = createRiceInstanceBatches(plotStates, regions);
-    const totalPlotCount = regions.reduce((total, region) => total + region.cells.length, 0);
-    riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
+    riceBatches.setGlobalInstanceLimit(riceBatches.instanceCapacity);
   }
   let simulationAccumulator = 0;
   let elapsedSeconds = 0;
@@ -761,16 +1800,41 @@ export function createPaddyFieldScene(
   const maxZ = worldBounds.length ? Math.max(...worldBounds.map((item) => item.maxZ)) : 20;
 
   regions.forEach((region) => {
-    buildRegion(root, region, plotStates, registry, pickables, resources, previewMode, showTerrainDecor);
+    const built = buildRegion(
+      root,
+      region,
+      plotStates,
+      registry,
+      pickables,
+      resources,
+      infrastructureRegistry,
+      infrastructurePickables,
+      previewMode,
+      showTerrainDecor,
+      waterDetailMode,
+    );
+    if (built?.regionRoot) regionRoots.set(region.id, built.regionRoot);
+    if (built?.sitePad) sitePads.push(built.sitePad);
+    if (built?.waterMaterials?.length) paddyWaterMaterials.push(...built.waterMaterials);
+    if (built?.hydrology) hydrologyNetworks[region.id] = built.hydrology;
+    if (built?.hydrology && built?.hydraulicVisuals) {
+      hydraulicBindings.push({
+        regionId: region.id,
+        network: built.hydrology,
+        system: createHydraulicSystem(built.hydrology),
+        visuals: built.hydraulicVisuals,
+      });
+    }
   });
   if (soilProfileMode && regions.length) {
-    const soil = addSoilMonolith(
+    soilBoxSystem = createPlotSoilBoxSystem(
       root,
+      regions,
+      regionRoots,
+      plotStates,
       resources,
-      { minX, maxX, minZ, maxZ },
-      currentSoilProfileKey,
     );
-    soilPickables = soil.soilPickables;
+    soilPickables = soilBoxSystem.pickables;
   }
   root.add(riceBatches.root);
 
@@ -799,6 +1863,22 @@ export function createPaddyFieldScene(
   resources.materials.add(groundMaterial);
   resources.textures.add(groundTexture);
 
+  const groundPickables = [
+    ...sitePads.flatMap((sitePad) => sitePad.meshes),
+    groundMesh,
+  ];
+
+  function getGroundYAt(x, z) {
+    for (const sitePad of sitePads) {
+      const hit = sitePad.meshes.find((mesh) => {
+        const bounds = mesh.userData.sitePadBounds;
+        return bounds && x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
+      });
+      if (hit) return hit.userData.groundY;
+    }
+    return sitePads[0]?.topY ?? -0.6;
+  }
+
   function syncComponents() {
     const components = componentManager ? componentManager.components : [];
     const componentsById = new Map(components.map((component) => [component.id, component]));
@@ -826,9 +1906,18 @@ export function createPaddyFieldScene(
       if (isGlobal) {
         // P7: 大田外围设备 —— 直接放在世界坐标，不挂到任何地块 group
         const placement = component.placement || { x: 40, z: -18, rotationY: 0 };
-        // 底板平面在 y=-0.62，模型底座贴地
-        visual.position.set(placement.x, -0.6, placement.z);
-        visual.rotation.y = placement.rotationY ?? 0;
+        visual.position.set(
+          placement.x,
+          getGroundYAt(placement.x, placement.z),
+          placement.z,
+        );
+        visual.rotation.y = globalDeviceRotation(
+          component.type,
+          placement.x,
+          placement.z,
+          regions,
+          placement.rotationY ?? 0,
+        );
         root.add(visual);
       } else {
         const placement = component.placement || componentPlacement(component.type);
@@ -857,34 +1946,7 @@ export function createPaddyFieldScene(
   }
 
   function applySoilProfile(nextRegionKey) {
-    if (!soilProfileMode || !soilPickables.length) return false;
-    const profile = getSoilRegionProfile(nextRegionKey);
-    const visualLayers = buildVisualSoilLayers(profile);
-    for (const mesh of soilPickables) {
-      const visualIndex = mesh.userData.soilVisualIndex ?? 0;
-      const visualLayer = visualLayers[visualIndex] || visualLayers[visualLayers.length - 1];
-      const isGrass = Boolean(visualLayer.isGrassCap);
-      const profileIndex = visualLayer.profileIndex;
-      const descriptor = visualLayer.descriptor;
-      const texture = createSoilTexture(
-        isGrass ? '#43692f' : descriptor.base,
-        isGrass ? ['#5f853d', '#2f4f27', '#799a48'] : descriptor.flecks,
-        [260, 620, 520, 680, 900][visualIndex] || 620,
-        visualIndex + 1,
-      );
-      const previousTexture = mesh.material.map;
-      mesh.material.map = texture;
-      mesh.material.needsUpdate = true;
-      if (previousTexture) {
-        resources.textures.delete(previousTexture);
-        previousTexture.dispose();
-      }
-      resources.textures.add(texture);
-      mesh.position.y = visualLayer.top - visualLayer.height / 2;
-      mesh.scale.y = visualLayer.height;
-      mesh.userData.soilProfileIndex = profileIndex;
-      mesh.userData.soilLayer = soilLayerInfo(profile, descriptor, isGrass);
-    }
+    if (!soilProfileMode || !soilBoxSystem) return false;
     currentSoilProfileKey = nextRegionKey;
     return true;
   }
@@ -906,6 +1968,110 @@ export function createPaddyFieldScene(
     });
   }
 
+  const inletGateColor = new THREE.Color(0x66ddd1);
+  const outletGateColor = new THREE.Color(0xe3b05f);
+  const closedGateColor = new THREE.Color(0x68746f);
+
+  function syncHydraulicWaterLevels(binding, dt) {
+    const levelToWorldY = (level) => -0.065 + THREE.MathUtils.clamp(level, 0, 1) * 0.13;
+    const lerp = Math.min(1, Math.max(0.05, dt * 5));
+    if (binding.visuals.mainWater) {
+      const targetY = levelToWorldY(binding.system.state.mainLevel);
+      binding.visuals.mainWater.position.y += (targetY - binding.visuals.mainWater.position.y) * lerp;
+    }
+    if (binding.visuals.drainWater) {
+      const targetY = levelToWorldY(binding.system.state.drainLevel);
+      binding.visuals.drainWater.position.y += (targetY - binding.visuals.drainWater.position.y) * lerp;
+    }
+    for (const branch of binding.visuals.branches || []) {
+      const level = binding.system.state.branchLevels[branch.row] ?? binding.system.state.mainLevel;
+      const targetY = levelToWorldY(level);
+      branch.water.position.y += (targetY - branch.water.position.y) * lerp;
+    }
+  }
+
+  function syncHydraulicGates(binding) {
+    const gates = binding.visuals.gates;
+    if (!gates) return;
+    for (const entry of binding.visuals.gateEntries || []) {
+      const runtime = binding.system.getPlotStatus(entry.plotId);
+      gates.setColorAt(entry.inletIndex, runtime?.inletOpen ? inletGateColor : closedGateColor);
+      gates.setColorAt(entry.outletIndex, runtime?.outletOpen ? outletGateColor : closedGateColor);
+    }
+    if (gates.instanceColor) gates.instanceColor.needsUpdate = true;
+    if (binding.visuals.sourceEndpoint?.material) {
+      binding.visuals.sourceEndpoint.material.emissive.setHex(
+        binding.system.state.sourceFlow > 0.005 ? 0x144f48 : 0x000000,
+      );
+    }
+    if (binding.visuals.outfallEndpoint?.material) {
+      binding.visuals.outfallEndpoint.material.emissive.setHex(
+        binding.system.state.drainFlow > 0.005 ? 0x5b3b10 : 0x000000,
+      );
+    }
+  }
+
+  const flowScratch = new THREE.Object3D();
+
+  function animateCanalFlow(visual, time, active, water) {
+    const markers = visual?.flowMarkers;
+    if (!markers) return;
+    markers.visible = active;
+    if (!active) return;
+
+    const count = visual.flowCount || 1;
+    const span = Math.max(0.4, (visual.flowLength || 1) - 0.4);
+    for (let index = 0; index < count; index += 1) {
+      const raw = (time * 0.18 + index / count + (visual.flowPhase || 0)) % 1;
+      const progress = raw < 0 ? raw + 1 : raw;
+      const z = visual.flowDirection < 0
+        ? span / 2 - progress * span
+        : -span / 2 + progress * span;
+      flowScratch.position.set(0, (water?.position.y || -0.035) + 0.006, z);
+      flowScratch.rotation.set(0, 0, 0);
+      flowScratch.scale.set(1, 1, 1);
+      flowScratch.updateMatrix();
+      markers.setMatrixAt(index, flowScratch.matrix);
+    }
+    markers.instanceMatrix.needsUpdate = true;
+  }
+
+  function syncHydraulicFlow(binding, time) {
+    const connections = Object.values(binding.network?.plotConnections || {});
+    const inletRows = new Set();
+    let anyInletOpen = false;
+    let anyOutletOpen = false;
+    for (const connection of connections) {
+      const runtime = binding.system.getPlotStatus(connection.plotId);
+      if (runtime?.inletOpen) {
+        anyInletOpen = true;
+        inletRows.add(String(connection.row));
+      }
+      if (runtime?.outletOpen) anyOutletOpen = true;
+    }
+
+    animateCanalFlow(
+      binding.visuals.mainVisual,
+      time,
+      anyInletOpen || binding.system.state.sourceFlow > 0.005,
+      binding.visuals.mainWater,
+    );
+    animateCanalFlow(
+      binding.visuals.drainVisual,
+      time,
+      anyOutletOpen || binding.system.state.drainFlow > 0.005,
+      binding.visuals.drainWater,
+    );
+    for (const branch of binding.visuals.branches || []) {
+      animateCanalFlow(
+        branch,
+        time,
+        inletRows.has(String(branch.row)),
+        branch.water,
+      );
+    }
+  }
+
   function runDispatchTick(context = {}, dtSeconds = 1) {
     lastDispatchContext = { ...lastDispatchContext, ...context };
     const environment = {
@@ -915,7 +2081,19 @@ export function createPaddyFieldScene(
       elapsedSeconds,
     };
     componentManager?.beginAutoControlCycle();
+    const irrigationPlotIds = new Set();
+    const drainagePlotIds = new Set();
+    const manualInletModes = new Map();
+    const manualOutletModes = new Map();
+    for (const [plotId, modes] of manualGateModes) {
+      if (typeof modes.inlet === 'boolean') manualInletModes.set(plotId, modes.inlet);
+      if (typeof modes.outlet === 'boolean') manualOutletModes.set(plotId, modes.outlet);
+    }
+    let globalSupply = 0;
+    let globalDrainage = 0;
+    const humidityBeforeTick = {};
     Object.values(plotStates).forEach((state) => {
+      humidityBeforeTick[state.id] = state.params.humidityPct;
       // 自然环境先推进一次，避免每个组件重复执行天气和回归。
       state.update?.(dtSeconds, {
         ...environment,
@@ -928,16 +2106,122 @@ export function createPaddyFieldScene(
           params: state.params,
           stage: state.currentStage,
         });
-        state.applyComponentStep?.(dtSeconds, componentEffects);
+        const waterEffect = Number(componentEffects.waterLevelCmPerSecond) || 0;
+        if (waterEffect > 0.0001) irrigationPlotIds.add(state.id);
+        if (waterEffect < -0.0001) drainagePlotIds.add(state.id);
+        if (component.plotId === GLOBAL_PLOT_ID && waterEffect > 0.0001) globalSupply = 1;
+        if (component.plotId === GLOBAL_PLOT_ID && waterEffect < -0.0001) globalDrainage = 1;
+        // Water is routed through the canal network; keep all other device effects direct.
+        state.applyComponentStep?.(dtSeconds, {
+          ...componentEffects,
+          waterLevelCmPerSecond: 0,
+          hydraulicDrainage: waterEffect < -0.0001,
+        });
       });
+    });
+
+    for (const binding of hydraulicBindings) {
+      const hydraulic = binding.system.step(dtSeconds, {
+        plotStates,
+        irrigationPlotIds,
+        drainagePlotIds,
+        weatherSnapshot: environment.weatherSnapshot,
+        globalSupply,
+        globalDrainage,
+        manualInletModes,
+        manualOutletModes,
+        intakeGateOpen: globalWaterGateState.intakeOpen,
+        outfallGateOpen: globalWaterGateState.outfallOpen,
+      });
+      for (const [plotId, runtime] of Object.entries(hydraulic.runtime)) {
+        const connection = binding.network?.plotConnections?.[plotId];
+        if (connection) Object.assign(connection, runtime);
+        const plot = registry.get(plotId);
+        if (plot) {
+          plot.waterFlow = runtime;
+        }
+        const manual = manualGateModes.get(plotId);
+        if (manual?.inlet === true && !runtime.inletOpen) delete manual.inlet;
+        if (manual?.outlet === true && !runtime.outletOpen) delete manual.outlet;
+        if (manual && !Object.keys(manual).length) manualGateModes.delete(plotId);
+      }
+      for (const [plotId, delta] of Object.entries(hydraulic.deltas)) {
+        const state = plotStates[plotId];
+        if (!state || Math.abs(delta.deltaCm) < 0.000001) continue;
+        state.params.waterLevelCm = Math.max(0, Math.min(12, state.params.waterLevelCm + delta.deltaCm));
+        const runtime = hydraulic.runtime[plotId];
+        const nextParams = applyHydraulicHumidityFeedback(state.params, dtSeconds, {
+          inletFlowCmPerSecond: runtime?.inletFlowCmPerSecond || 0,
+          outletFlowCmPerSecond: runtime?.outletFlowCmPerSecond || 0,
+          previousHumidityPct: humidityBeforeTick[plotId],
+        });
+        state.params.humidityPct = nextParams.humidityPct;
+        state.seekGrowth?.(state.physiologicalProgress, state.simulatedDay);
+      }
+      syncHydraulicWaterLevels(binding, dtSeconds);
+      syncHydraulicGates(binding);
+      syncHydraulicFlow(binding, elapsedSeconds);
+    }
+
+    Object.values(plotStates).forEach((state) => {
       const plot = registry.get(state.id);
       if (plot) {
-        const waterY = state.params.waterLevelCm / 100;
+        const waterY = state.params.waterLevelCm / 100 + PADDY_WATER_SURFACE_OFFSET_M;
         plot.targetWaterY = waterY;
         plot.top = waterY + SELECTION_RING_CLEARANCE_M;
       }
     });
     syncComponentActivity();
+  }
+
+  function getInfrastructureMeta(infrastructureId) {
+    const record = infrastructureRegistry.get(infrastructureId);
+    if (!record) return null;
+    const binding = hydraulicBindings.find((item) => item.regionId === record.regionId);
+    if (!binding) return null;
+
+    if (record.kind === 'plot-gate') {
+      const runtime = binding.system.getPlotStatus(record.plotId);
+      const gateOpen = record.gate === 'inlet' ? Boolean(runtime?.inletOpen) : Boolean(runtime?.outletOpen);
+      const flow = record.gate === 'inlet'
+        ? Number(runtime?.inletFlowCmPerSecond) || 0
+        : Number(runtime?.outletFlowCmPerSecond) || 0;
+      return {
+        id: record.id,
+        type: 'infrastructure',
+        infrastructureKind: record.kind,
+        name: `${record.plotName} · ${record.gate === 'inlet' ? '进水闸' : '排水闸'}`,
+        facilityLabel: record.gate === 'inlet' ? '田块进水闸' : '田块排水闸',
+        locationLabel: `第 ${record.row} 行 · 第 ${record.column} 列 · ${record.gate === 'inlet' ? '西侧' : '东侧'}`,
+        status: 'normal',
+        gateOpen,
+        flowCmPerSecond: flow,
+        desc: record.gate === 'inlet'
+          ? '从行支渠向当前田块补水，到达阶段水位上限后自动关闭。'
+          : '把当前田块的水排入东侧排水渠，到达阶段水位下限后自动关闭。',
+      };
+    }
+
+    const isSource = record.kind === 'source-intake';
+    const gateOpen = isSource
+      ? globalWaterGateState.intakeOpen
+      : globalWaterGateState.outfallOpen;
+    const flow = isSource ? binding.system.state.sourceFlow : binding.system.state.drainFlow;
+    return {
+      id: record.id,
+      type: 'infrastructure',
+      infrastructureKind: record.kind,
+      name: isSource ? '主渠水源进水门架' : '排水渠总出水口',
+      facilityLabel: isSource ? '水源总进水口' : '总出水口',
+      locationLabel: isSource ? '主渠起点' : '排水渠末端',
+      status: 'normal',
+      gateOpen,
+      blocked: !gateOpen,
+      flowCmPerSecond: flow,
+      desc: isSource
+        ? '水源经此进入主渠，再由支渠分配到各田块。'
+        : '排水渠水流经此排出整个场景，所有田块排水最终汇入这里。',
+    };
   }
 
   return {
@@ -950,17 +2234,104 @@ export function createPaddyFieldScene(
     componentRegistry,
     pickables,
     componentPickables,
+    infrastructurePickables,
     soilPickables,
+    soilBoxSystem,
+    hydrologyNetworks,
+    hydraulicBindings,
     groundMesh,
+    groundPickables,
+    sitePads,
     riceBatches,
     applySoilProfile,
     syncComponents,
+    getPlotWaterSupply(plotId) {
+      return registry.get(plotId)?.meta?.waterSupply || null;
+    },
+    getInfrastructureMeta,
+    getWaterNetworkState() {
+      return {
+        intakeOpen: globalWaterGateState.intakeOpen,
+        outfallOpen: globalWaterGateState.outfallOpen,
+        backpressure: hydraulicBindings.some((binding) => binding.system.state.backpressure),
+        intakeBlocked: !globalWaterGateState.intakeOpen,
+        outfallBlocked: !globalWaterGateState.outfallOpen,
+      };
+    },
+    getGroundYAt,
+    getPrimaryGroundY() {
+      return sitePads[0]?.topY ?? -0.6;
+    },
+    isGlobalPlacementAllowed(type, x, z) {
+      return isGlobalPlacementAllowed(type, x, z, regions);
+    },
+    getGlobalDeviceRotation(type, x, z, fallback = 0) {
+      return globalDeviceRotation(type, x, z, regions, fallback);
+    },
+    constrainGlobalPlacement(type, x, z) {
+      return constrainGlobalPlacement(type, x, z, regions);
+    },
+    setGlobalWaterGate(gate, open) {
+      if (gate !== 'intake' && gate !== 'outfall') return false;
+      const next = Boolean(open);
+      if (gate === 'intake') globalWaterGateState.intakeOpen = next;
+      else globalWaterGateState.outfallOpen = next;
+      runDispatchTick(lastDispatchContext, 0.2);
+      return true;
+    },
+    selectSoilPlot(plotId) {
+      return Boolean(soilBoxSystem?.selectPlot(plotId));
+    },
+    clearSoilPlotSelection() {
+      soilBoxSystem?.clearSelection();
+    },
+    adjustSelectedSoilScale(factor) {
+      return Boolean(soilBoxSystem?.adjustSelectionScale(factor));
+    },
+    resetSelectedSoilScale() {
+      return Boolean(soilBoxSystem?.resetSelectionScale());
+    },
+    expandSelectedSoilLayers() {
+      return Boolean(soilBoxSystem?.expandSelectedSoilLayers());
+    },
+    collapseSelectedSoilLayers() {
+      return Boolean(soilBoxSystem?.collapseSelectedSoilLayers());
+    },
+    isSelectedSoilExpanded() {
+      return Boolean(soilBoxSystem?.isSelectedSoilExpanded());
+    },
+    getSoilInspectionPose() {
+      return soilBoxSystem?.getSelectionPose?.() || null;
+    },
+    getSoilInspectionTargetPose() {
+      return soilBoxSystem?.getSelectionTargetPose?.() || null;
+    },
+    setPlotGate(plotId, gate, mode = null) {
+      if (!registry.has(plotId) || (gate !== 'inlet' && gate !== 'outlet')) return false;
+      const modes = manualGateModes.get(plotId) || {};
+      if (mode === true || mode === false) modes[gate] = mode;
+      else delete modes[gate];
+      if (Object.keys(modes).length) manualGateModes.set(plotId, modes);
+      else manualGateModes.delete(plotId);
+      runDispatchTick(lastDispatchContext, 0.2);
+      return true;
+    },
     dispatchNow() {
       elapsedSeconds += 1;
       runDispatchTick(lastDispatchContext, 1);
       return true;
     },
     update(time, dt, context = {}) {
+      const snapshot = context.weatherSnapshot || {};
+      for (const material of paddyWaterMaterials) {
+        updatePaddyWaterMaterial(material, time, {
+          rain: snapshot.rain,
+          wind: snapshot.wind,
+          light: snapshot.light,
+          inletFlow: material.userData.inletFlow,
+          outletFlow: material.userData.outletFlow,
+        });
+      }
       simulationAccumulator += Math.min(Math.max(dt, 0), 1);
       // —— 每秒一次的模拟 tick（参数更新）——
       while (simulationAccumulator >= 1) {
@@ -980,7 +2351,59 @@ export function createPaddyFieldScene(
             plot.waterMesh.position.y = cur + (tgt - cur) * lerp;
           }
         }
+        const flow = plot.waterFlow;
+        const inletFlow = Number(flow?.inletFlowCmPerSecond) || 0;
+        const outletFlow = Number(flow?.outletFlowCmPerSecond) || 0;
+        if (plot.waterMesh) {
+          const inletTarget = Math.min(1, inletFlow / 0.14);
+          const outletTarget = Math.min(1, outletFlow / 0.14);
+          plot.waterMesh.userData.inletFlowVisual = smoothRippleFlow(
+            plot.waterMesh.userData.inletFlowVisual,
+            inletTarget,
+            dt,
+          );
+          plot.waterMesh.userData.outletFlowVisual = smoothRippleFlow(
+            plot.waterMesh.userData.outletFlowVisual,
+            outletTarget,
+            dt,
+          );
+        }
+        const inletVisual = Number(plot.waterMesh?.userData.inletFlowVisual) || 0;
+        const outletVisual = Number(plot.waterMesh?.userData.outletFlowVisual) || 0;
+        const surfaceY = plot.waterMesh?.position.y ?? 0;
+        if (plot.inletJet) {
+          plot.inletJet.visible = inletFlow > 0.001;
+          if (plot.inletJet.visible) {
+            const pulse = 0.86 + Math.sin(time * 8.5) * 0.08;
+            plot.inletJet.position.y = surfaceY + 0.28;
+            plot.inletJet.scale.y = pulse;
+          }
+        }
+        if (plot.inletRipple) {
+          plot.inletRipple.visible = inletVisual > 0.01;
+          if (plot.inletRipple.visible) {
+            const pulse = 0.82 + (Math.sin(time * 4.6) * 0.5 + 0.5) * 0.38;
+            plot.inletRipple.position.y = surfaceY + 0.004;
+            plot.inletRipple.scale.setScalar(pulse * (0.35 + inletVisual * 0.65));
+          }
+        }
+        if (plot.outletVortex) {
+          plot.outletVortex.visible = outletVisual > 0.01;
+          if (plot.outletVortex.visible) {
+            plot.outletVortex.position.y = surfaceY + 0.004;
+            plot.outletVortex.rotation.y += dt * 1.8;
+            plot.outletVortex.scale.setScalar(
+              (0.88 + Math.sin(time * 3.8) * 0.08) * (0.35 + outletVisual * 0.65),
+            );
+          }
+        }
       });
+      for (const binding of hydraulicBindings) {
+        syncHydraulicWaterLevels(binding, dt);
+        syncHydraulicFlow(binding, time);
+      }
+
+      soilBoxSystem?.update(dt);
 
       riceBatches.update(
         time,
@@ -1003,6 +2426,12 @@ export function createPaddyFieldScene(
             jet.scale.set(1, pulse, 1);
           });
         }
+        const irrigationRotors = group.userData.irrigationRotors;
+        if (irrigationRotors) {
+          irrigationRotors.forEach((rotor, index) => {
+            rotor.rotation.y += dt * (4.2 + index * 0.45);
+          });
+        }
         const humidifierMist = group.userData.humidifierMist;
         if (humidifierMist) {
           humidifierMist.forEach((puff, index) => {
@@ -1020,6 +2449,7 @@ export function createPaddyFieldScene(
       });
     },
     dispose() {
+      soilBoxSystem?.clearSelection();
       for (const visual of componentVisuals.values()) {
         if (visual.parent) visual.parent.remove(visual);
         disposeFarmComponentVisual(visual);

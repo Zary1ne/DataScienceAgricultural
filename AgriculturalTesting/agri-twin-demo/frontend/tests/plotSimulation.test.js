@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { update, limitDrainageToFloor } from "../src/scene/plotSimulation.js";
+import {
+  applyHydraulicHumidityFeedback,
+  update,
+  limitDrainageToFloor,
+} from "../src/scene/plotSimulation.js";
 import {
   COMPONENT_TYPES,
   ZERO_COMPONENT_EFFECTS,
@@ -222,6 +226,29 @@ test("P15: 湿度 >90% 时排水泵辅助降湿", () => {
   const withPump = simulate({ humidityPct: 95, waterLevelCm: 8 }, 20, "rain", drainage);
   const withoutPump = simulate({ humidityPct: 95, waterLevelCm: 8 }, 20, "rain");
   assert.ok(withPump.humidityPct < withoutPump.humidityPct);
+});
+
+test("routed hydraulic drainage still assists humidity control", () => {
+  const routedPump = { ...ZERO_COMPONENT_EFFECTS, hydraulicDrainage: true };
+  const withPump = simulate({ humidityPct: 95, waterLevelCm: 8 }, 20, "sunny", routedPump);
+  const withoutPump = simulate({ humidityPct: 95, waterLevelCm: 8 }, 20, "sunny");
+  assert.ok(withPump.humidityPct < withoutPump.humidityPct);
+});
+
+test("hydraulic inlet prevents an immediate air-humidity drop while drainage removes humidity", () => {
+  const params = { ...baseParams, humidityPct: 79.8 };
+  const irrigated = applyHydraulicHumidityFeedback(params, 1, {
+    inletFlowCmPerSecond: 0.08,
+    outletFlowCmPerSecond: 0,
+    previousHumidityPct: 80,
+  });
+  const drained = applyHydraulicHumidityFeedback({ ...baseParams, humidityPct: 80 }, 5, {
+    inletFlowCmPerSecond: 0,
+    outletFlowCmPerSecond: 0.13,
+    previousHumidityPct: 80,
+  });
+  assert.ok(irrigated.humidityPct >= 80);
+  assert.ok(drained.humidityPct < 80);
 });
 
 test("P16: 全局排涝泵站快速排水并同步降湿，见底自动停止", () => {

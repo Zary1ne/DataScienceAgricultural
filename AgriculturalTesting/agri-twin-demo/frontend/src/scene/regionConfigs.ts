@@ -10,6 +10,8 @@ import {
   optimalStageValues,
   stageForProgress,
 } from './riceGrowthModel.js';
+import { createPlotSoilProfile } from './plotSoilModel.js';
+import { createPlotInitialParams } from './plotEnvironmentModel.js';
 
 export type GrowthStage =
   | 'germination'
@@ -323,6 +325,7 @@ export const REGION_CONFIG_BY_KEY: Readonly<Record<RegionKey, RegionConfig>> = O
 export class PlotState {
   readonly id: string;
   params: PlotParams;
+  soil: ReturnType<typeof createPlotSoilProfile> | null;
   physiologicalProgress = 0;
   simulatedDay = 1;
   currentStage: GrowthStage | 'germination' = 'germination';
@@ -338,9 +341,14 @@ export class PlotState {
     text: string;
   } | null = null;
 
-  constructor(id: string, params: PlotParams) {
+  constructor(
+    id: string,
+    params: PlotParams,
+    soil: ReturnType<typeof createPlotSoilProfile> | null = null
+  ) {
     this.id = id;
     this.params = { ...params };
+    this.soil = soil;
   }
 
   update(
@@ -482,7 +490,11 @@ export function createInitialPlotStates(
   const states: Record<string, PlotState> = {};
   configs.forEach((region) => {
     region.cells.forEach((cell) => {
-      states[cell.id] = new PlotState(cell.id, cell.defaultParams);
+      states[cell.id] = new PlotState(
+        cell.id,
+        createPlotInitialParams(cell, region.key, cell.defaultParams),
+        createPlotSoilProfile(cell, region.key)
+      );
     });
   });
   return states;

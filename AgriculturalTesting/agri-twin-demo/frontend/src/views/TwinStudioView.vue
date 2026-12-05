@@ -73,16 +73,20 @@
         </div>
 
         <!-- P3 布局重构：土壤剖面从右侧搬至左侧，填补左下方空白 -->
-        <div v-if="soilProfile.layers && soilProfile.layers.length" class="soil-profile">
+        <div
+          v-if="displaySoilProfile.layers && displaySoilProfile.layers.length"
+          :key="selectedSoilPlotId || `region:${selectedRegion.key}`"
+          class="soil-profile"
+        >
           <div class="sp-head">
             <span>土壤剖面</span>
             <span class="sp-hint" v-if="isSoilWetting">💧 水分下渗中…</span>
-            <span class="sp-depth-total num">0-{{ soilProfile.totalDepthM.toFixed(2) }}m</span>
+            <span class="sp-depth-total num">0-{{ displaySoilProfile.totalDepthM.toFixed(2) }}m</span>
           </div>
           <div class="sp-body">
             <div class="sp-stack" :class="{ 'is-wetting': isSoilWetting }">
               <div
-                v-for="l in soilProfile.layers"
+                v-for="l in displaySoilProfile.layers"
                 :key="l.key"
                 class="sp-layer"
                 :class="{ 'is-wet': isSoilWetting }"
@@ -95,16 +99,23 @@
               </div>
             </div>
             <div class="sp-list">
-              <div v-for="l in soilProfile.layers" :key="l.key" class="sp-item">
+              <button
+                v-for="l in displaySoilProfile.layers"
+                :key="l.key"
+                type="button"
+                class="sp-item"
+                :class="{ 'is-selected': selectedObj?.type === 'soil' && selectedObj.soilLayer?.key === l.key }"
+                @click="selectSoilProfileLayer(l)"
+              >
                 <div class="sp-name-row">
                   <i class="sp-swatch" :style="{ background: l.color }"></i>
                   <span class="sp-name">{{ l.name }}</span>
                   <span class="sp-range num">{{ l.from.toFixed(2) }}-{{ l.to.toFixed(2) }}m</span>
                 </div>
                 <div class="sp-vals num">
-                  {{ l.texture }} · 含水率 <TransitionNum :value="l.moisture" :decimals="0" class="num-inline" />% · <TransitionNum :value="l.temperatureC" :decimals="0" class="num-inline" />°C · pH <TransitionNum :value="l.ph" :decimals="1" class="num-inline" />
+                  {{ l.texture }} · 含水率 <TransitionNum :value="l.moisture" :decimals="1" class="num-inline" />% · <TransitionNum :value="l.temperatureC" :decimals="1" class="num-inline" />°C · pH <TransitionNum :value="l.ph" :decimals="1" class="num-inline" />
                 </div>
-              </div>
+              </button>
             </div>
           </div>
         </div>
@@ -122,13 +133,56 @@
           :preview-mode="scenarioSetupOpen"
           :soil-profile-mode="true"
           :soil-profile-key="selectedRegion.key"
+          :placement-active="Boolean(placementType)"
+          :global-placement-active="Boolean(placementType) && componentScope === COMPONENT_SCOPES.GLOBAL"
           :harvest-amount="harvestAmount"
           @select="onSelect"
           @component-select="onComponentSelect"
           @soil-select="onSoilSelect"
+          @soil-layers-change="soilLayersExpanded = $event"
           @ground-click="onGroundClick"
           @view-change="sceneView = $event"
         />
+        <section class="water-master-panel" aria-label="水网总控">
+          <div class="wm-head">
+            <span class="wm-mark"></span>
+            <div>
+              <strong>水网总控</strong>
+              <span>全场景渠道</span>
+            </div>
+          </div>
+          <div class="wm-gates">
+            <button
+              type="button"
+              class="wm-gate intake"
+              :class="{ active: waterNetworkState.intakeOpen }"
+              :aria-pressed="waterNetworkState.intakeOpen"
+              @click="toggleGlobalWaterGate('intake')"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12h11M10 8l4 4-4 4M19 5v14" />
+              </svg>
+              <span>主进水总闸</span>
+              <strong>{{ waterNetworkState.intakeOpen ? '通水' : '关闭' }}</strong>
+            </button>
+            <button
+              type="button"
+              class="wm-gate outfall"
+              :class="{ active: waterNetworkState.outfallOpen, blocked: waterNetworkState.outfallBlocked }"
+              :aria-pressed="waterNetworkState.outfallOpen"
+              @click="toggleGlobalWaterGate('outfall')"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12H10M14 8l-4 4 4 4M5 5v14" />
+              </svg>
+              <span>总出水口</span>
+              <strong>{{ waterNetworkState.outfallOpen ? '外排' : '蓄水' }}</strong>
+            </button>
+          </div>
+          <p v-if="waterNetworkState.backpressure" class="wm-warning">
+            排水渠回压，田块排水口已自动停止
+          </p>
+        </section>
         <div class="scan-line"></div>
         <div class="scene-legend">
           <span><i class="lg normal"></i> 正常</span>
@@ -189,64 +243,6 @@
             <span>清除选择</span>
           </button>
         </div>
-        <PlotCloseup
-          v-if="selectedObj?.type === 'plot' && selectedPlotParams"
-          :plot-id="selectedObj.id"
-          :plot-name="selectedObj.name"
-          :params="selectedPlotParams"
-          :stage="selectedPlotStage"
-          :stage-label="STAGE_LABELS[selectedPlotStage] || PLOT_GROWTH_STAGE_LABELS[selectedPlotStage]"
-          :progress="selectedPlotProgress"
-          :warning-count="selectedPlotWarnings.length"
-        />
-        <section v-if="selectedPlotLayoutContext" class="plot-layout-panel">
-          <div class="plot-section-heading">
-            <span>田块轮廓</span>
-            <span class="plot-layout-span num">
-              {{ selectedPlotLayoutContext.span.rows }} × {{ selectedPlotLayoutContext.span.columns }} 格
-            </span>
-          </div>
-          <div class="plot-expand-pad" role="group" aria-label="调整田块轮廓">
-            <button
-              class="plot-expand-btn is-up"
-              type="button"
-              title="向上占用相邻格"
-              aria-label="向上占用相邻格"
-              :disabled="!selectedPlotLayoutContext.available.up"
-              @click="expandSelectedPlot('up')"
-            >↑</button>
-            <button
-              class="plot-expand-btn is-left"
-              type="button"
-              title="向左占用相邻格"
-              aria-label="向左占用相邻格"
-              :disabled="!selectedPlotLayoutContext.available.left"
-              @click="expandSelectedPlot('left')"
-            >←</button>
-            <span class="plot-expand-core" aria-hidden="true"></span>
-            <button
-              class="plot-expand-btn is-right"
-              type="button"
-              title="向右占用相邻格"
-              aria-label="向右占用相邻格"
-              :disabled="!selectedPlotLayoutContext.available.right"
-              @click="expandSelectedPlot('right')"
-            >→</button>
-            <button
-              class="plot-expand-btn is-down"
-              type="button"
-              title="向下占用相邻格"
-              aria-label="向下占用相邻格"
-              :disabled="!selectedPlotLayoutContext.available.down"
-              @click="expandSelectedPlot('down')"
-            >↓</button>
-          </div>
-          <div class="plot-layout-actions">
-            <button type="button" :disabled="!layoutUndoStack.length" @click="undoPlotLayout">撤销</button>
-            <button type="button" :disabled="!layoutRedoStack.length" @click="redoPlotLayout">重做</button>
-            <button type="button" @click="restoreSelectedPlotLayout">复原</button>
-          </div>
-        </section>
         <template v-if="selectedObj">
           <div class="selected-object-status">
             <span
@@ -254,6 +250,9 @@
               :class="'status-dot-' + (selectedObj.type === 'component' ? (selectedComponent?.enabled ? 'normal' : 'warning') : selectedObj.status)"
             ></span>
             <span>{{ selectedObj.type === "plot" ? "水田子区域" : selectedObj.type === "component" ? "已挂载组件" : selectedObj.type === "field" ? "水稻田块" : selectedObj.type === "soil" ? "土壤剖面层" : "场景设备" }}</span>
+            <span v-if="selectedObj.type === 'plot' && selectedPlotLayoutContext" class="plot-span-inline num">
+              {{ selectedPlotLayoutContext.span.rows }} 行 × {{ selectedPlotLayoutContext.span.columns }} 列
+            </span>
             <span
               class="tag"
               :class="statusClass(selectedObj.type === 'component' ? (selectedComponent?.enabled ? 'normal' : 'warning') : selectedObj.status)"
@@ -262,12 +261,41 @@
             </span>
           </div>
           <p class="obj-desc">{{ selectedObj.desc }}</p>
+          <div v-if="selectedObj.type === 'plot' && selectedPlotSoilProfile" class="plot-soil-quick-actions">
+            <button class="plot-soil-expand-btn" type="button" @click="toggleSoilLayerExpansion">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 4l8 4-8 4-8-4 8-4z" />
+                <path d="M4 12l8 4 8-4M4 16l8 4 8-4" />
+              </svg>
+              <span>{{ soilLayersExpanded ? "收起土层" : "展开土层" }}</span>
+            </button>
+            <div class="plot-soil-store-actions" role="group" aria-label="土壤盒缩放">
+              <button type="button" title="放大土壤盒" aria-label="放大土壤盒" @click="adjustSoilInspectionScale(0.86)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6" />
+                  <path d="M19 19l-4-4M8 11h6M11 8v6" />
+                </svg>
+              </button>
+              <button type="button" title="缩小土壤盒" aria-label="缩小土壤盒" @click="adjustSoilInspectionScale(1.16)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6" />
+                  <path d="M19 19l-4-4M8 11h6" />
+                </svg>
+              </button>
+              <button type="button" title="复位土壤盒缩放" aria-label="复位土壤盒缩放" @click="resetSoilInspectionScale">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 11a8 8 0 1 1 2.3 5.7" />
+                  <path d="M4 5v6h6" />
+                </svg>
+              </button>
+            </div>
+          </div>
           <section v-if="selectedObj.type === 'soil' && selectedObj.soilLayer" class="soil-layer-inspector">
             <div class="soil-layer-inspector-head">
               <span class="soil-layer-swatch" :style="{ background: selectedObj.soilLayer.color }"></span>
               <div>
                 <strong>{{ selectedObj.soilLayer.horizon }}</strong>
-                <span>{{ selectedObj.soilLayer.regionName }} · {{ selectedObj.soilLayer.depthLabel }}</span>
+                <span>{{ selectedObj.soilLayer.plotName }} · {{ selectedObj.soilLayer.depthLabel }}</span>
               </div>
             </div>
             <dl class="soil-layer-properties">
@@ -290,6 +318,48 @@
               <div>
                 <dt>层厚</dt>
                 <dd class="num">{{ selectedObj.soilLayer.thicknessLabel }}</dd>
+              </div>
+            </dl>
+            <button v-if="selectedObj.plotId" class="plot-soil-expand-btn" type="button" @click="returnToPlotParcel">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 7h16v12H4zM8 7V4h8v3" />
+                <path d="M9 13h6" />
+              </svg>
+              <span>返回整块地</span>
+            </button>
+          </section>
+          <section v-if="selectedObj.type === 'infrastructure'" class="infrastructure-inspector">
+            <div class="infrastructure-head">
+              <span class="infrastructure-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 7h16M6 7v11M18 7v11M4 18h16" />
+                  <path d="M9 11h6M9 14h6" />
+                </svg>
+              </span>
+              <div>
+                <strong>{{ selectedObj.name }}</strong>
+                <span>{{ selectedObj.facilityLabel }}</span>
+              </div>
+              <span class="infrastructure-state" :class="{ open: selectedObj.gateOpen }">
+                {{ selectedObj.gateOpen ? '开启' : '关闭' }}
+              </span>
+            </div>
+            <dl class="infrastructure-properties">
+              <div>
+                <dt>设施类型</dt>
+                <dd>{{ selectedObj.facilityLabel }}</dd>
+              </div>
+              <div>
+                <dt>位置</dt>
+                <dd>{{ selectedObj.locationLabel }}</dd>
+              </div>
+              <div>
+                <dt>闸门状态</dt>
+                <dd :class="{ 'is-open': selectedObj.gateOpen }">{{ selectedObj.gateOpen ? '开启' : '关闭' }}</dd>
+              </div>
+              <div>
+                <dt>实时流量</dt>
+                <dd class="num">{{ (selectedObj.flowCmPerSecond || 0).toFixed(2) }} cm/s</dd>
               </div>
             </dl>
           </section>
@@ -451,6 +521,72 @@
               </ul>
               <p v-else class="plot-empty-state">当前参数均在演示阈值范围内</p>
             </section>
+            <section v-if="selectedObj.waterSupply" class="plot-water-supply-panel">
+              <div class="plot-section-heading">
+                <span>供水路径</span>
+                <span class="normal-count">已连通</span>
+              </div>
+              <div class="plot-water-flow" aria-label="田块供水路径">
+                <span>水源</span><i>→</i>
+                <span>主渠</span><i>→</i>
+                <span>第 {{ selectedObj.waterSupply.row }} 行支渠</span><i>→</i>
+                <span>西侧进水口</span><i>→</i>
+                <span class="is-field">田块</span><i>→</i>
+                <span>东侧排水口</span><i>→</i>
+                <span>排水渠</span><i>→</i>
+                <span>出水口</span>
+              </div>
+              <div class="plot-water-runtime">
+                <span :class="{ open: selectedObj.waterSupply.inletOpen }">
+                  进水口 {{ selectedObj.waterSupply.inletOpen ? "开启" : "关闭" }}
+                </span>
+                <span :class="{ open: selectedObj.waterSupply.outletOpen, drain: selectedObj.waterSupply.outletOpen }">
+                  排水口 {{ selectedObj.waterSupply.outletOpen ? "开启" : "关闭" }}
+                </span>
+                <span class="num">
+                  支渠充水度 {{ Math.round((selectedObj.waterSupply.branchLevel || 0) * 100) }}%
+                </span>
+                <span class="num">
+                  主渠充水度 {{ Math.round((selectedObj.waterSupply.mainLevel || 0) * 100) }}%
+                </span>
+                <span class="num">
+                  排水渠充水度 {{ Math.round((selectedObj.waterSupply.drainLevel || 0) * 100) }}%
+                </span>
+                <span class="num">
+                  进水 {{ (selectedObj.waterSupply.inletFlowCmPerSecond || 0).toFixed(2) }} cm/s
+                </span>
+                <span class="num">
+                  出水 {{ (selectedObj.waterSupply.outletFlowCmPerSecond || 0).toFixed(2) }} cm/s
+                </span>
+                <span :class="{ open: (selectedObj.waterSupply.drainFlow || 0) > 0.005, drain: (selectedObj.waterSupply.drainFlow || 0) > 0.005 }">
+                  出水口 {{ (selectedObj.waterSupply.drainFlow || 0) > 0.005 ? "排放中" : "待机" }}
+                </span>
+              </div>
+              <div class="plot-gate-controls" aria-label="田块闸门控制">
+                <button
+                  type="button"
+                  class="plot-gate-button inlet"
+                  :class="{ active: selectedObj.waterSupply.inletOpen }"
+                  @click="togglePlotGate('inlet')"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 12h11M10 8l4 4-4 4M19 5v14" />
+                  </svg>
+                  <span>{{ selectedObj.waterSupply.inletOpen ? '关闭进水口' : '打开进水口' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="plot-gate-button outlet"
+                  :class="{ active: selectedObj.waterSupply.outletOpen }"
+                  @click="togglePlotGate('outlet')"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12H10M14 8l-4 4 4 4M5 5v14" />
+                  </svg>
+                  <span>{{ selectedObj.waterSupply.outletOpen ? '关闭排水口' : '打开排水口' }}</span>
+                </button>
+              </div>
+            </section>
             <section class="plot-components-panel">
               <div class="plot-section-heading">
                 <span>已挂载组件</span>
@@ -478,7 +614,7 @@
         <template v-else>
         <div class="soil-summary">
           <span class="soil-dot"></span>
-          <span>{{ soilProfile.plot }} · 区域演示墒情</span>
+          <span>{{ regionSoilProfile.plot }} · 区域演示墒情</span>
         </div>
         <!-- P3 Part 2+3: 2x2 环形仪表盘（水位、湿度、pH、温度） -->
         <div class="gauge-grid">
@@ -1176,7 +1312,6 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from "vue"
 import TwinScene from "../components/TwinScene.vue";
 import HunanRegionMap from "../components/HunanRegionMap.vue";
 import GrowthTimeline from "../components/GrowthTimeline.vue";
-import PlotCloseup from "../components/PlotCloseup.vue";
 import GaugeCard from "../components/GaugeCard.vue";
 import TransitionNum from "../components/TransitionNum.vue";
 import {
@@ -1190,6 +1325,7 @@ import {
   WEATHER_CODE_MAP,
 } from "../scene/weatherState.js";
 import { getSoilRegionProfile } from "../scene/soilProfiles.js";
+import { clonePlotSoilProfile } from "../scene/plotSoilModel.js";
 import {
   createInitialPlotStates,
   REGION_CONFIGS,
@@ -1238,6 +1374,13 @@ import { notify } from "../store.js";
 
 const sceneRef = ref(null);
 const sceneView = ref("region");
+const waterNetworkState = reactive({
+  intakeOpen: true,
+  outfallOpen: true,
+  backpressure: false,
+  intakeBlocked: false,
+  outfallBlocked: false,
+});
 const SCENARIO_STORAGE_KEY = "agri-twin-scenario:v1";
 
 function buildLayoutMap(regions = []) {
@@ -1343,6 +1486,7 @@ const layoutRedoStack = ref([]);
 
 function copyPlotStateValues(target, source) {
   target.params = { ...source.params };
+  target.soil = source.soil ? clonePlotSoilProfile(source.soil, target.id) : target.soil;
   target.physiologicalProgress = source.physiologicalProgress;
   target.simulatedDay = source.simulatedDay;
   target.currentStage = source.currentStage;
@@ -2109,6 +2253,8 @@ const soilMetrics = ref([
 ]);
 
 const selectedObj = ref(null);
+const soilLayersExpanded = ref(false);
+const lastPlotSelection = ref(null);
 // P3: Inspector 三态状态机（由 selectedObj.type 自动派生）
 const inspectionState = computed(() => {
   if (!selectedObj.value) return "default";
@@ -2227,9 +2373,6 @@ const selectedPlotState = computed(() => {
 const selectedPlotStage = computed(() =>
   selectedPlotState.value?.currentStage || selectedPlotParams.value?.growthStage || "germination"
 );
-const selectedPlotProgress = computed(() =>
-  selectedPlotState.value?.physiologicalProgress ?? 0
-);
 // P3: 水位安全区间随生长阶段动态收紧/放宽（分蘖 3-5cm → 成熟 0-1cm）
 const waterSafeRange = computed(() => {
   const state = selectedObj.value?.type === "plot" ? plotStates[selectedObj.value.id] : null;
@@ -2267,7 +2410,7 @@ const selectedPlotWarnings = computed(() => {
   }
   return warnings;
 });
-const soilProfile = computed(() => {
+const regionSoilProfile = computed(() => {
   const regional = getSoilRegionProfile(selectedRegion.value.key);
   return {
     plot: `${regional.regionName}示范田`,
@@ -2283,6 +2426,71 @@ const soilProfile = computed(() => {
       temperatureC: layer.temperatureC,
       ph: layer.ph,
     })),
+  };
+});
+
+const selectedSoilPlotId = computed(() => {
+  const obj = selectedObj.value;
+  if (!obj) return null;
+  if (obj.type === "plot") return obj.id;
+  if (obj.type === "soil") return obj.plotId || null;
+  return null;
+});
+
+const selectedPlotSoilProfile = computed(() => {
+  const plotId = selectedSoilPlotId.value;
+  return plotId ? plotStates[plotId]?.soil || null : null;
+});
+
+const displaySoilProfile = computed(() => {
+  const selectedProfile = selectedPlotSoilProfile.value;
+  if (selectedProfile) {
+    return {
+      plot: selectedProfile.plotName,
+      source: "plot",
+      totalDepthM: selectedProfile.totalDepthM,
+      layers: selectedProfile.layers.map((layer) => ({
+        key: layer.key,
+        name: layer.horizon,
+        texture: layer.texture,
+        from: layer.depthCm[0] / 100,
+        to: layer.depthCm[1] / 100,
+        color: layer.color,
+        moisture: layer.moisture,
+        temperatureC: layer.temperatureC,
+        ph: layer.ph,
+        soilLayer: layer,
+      })),
+    };
+  }
+  const regional = getSoilRegionProfile(selectedRegion.value.key);
+  return {
+    plot: `${regional.regionName}示范田`,
+    source: "region",
+    totalDepthM: regional.layers[regional.layers.length - 1].depthCm[1] / 100,
+    layers: regional.layers.map((layer) => {
+      const soilLayer = {
+        ...layer,
+        horizon: layer.name,
+        color: layer.base,
+        plotId: null,
+        plotName: regional.regionName,
+        depthLabel: `${(layer.depthCm[0] / 100).toFixed(2)}-${(layer.depthCm[1] / 100).toFixed(2)} m`,
+        thicknessLabel: `${((layer.depthCm[1] - layer.depthCm[0]) / 100).toFixed(2)} m`,
+      };
+      return {
+        key: layer.key,
+        name: layer.name,
+        texture: layer.texture,
+        from: layer.depthCm[0] / 100,
+        to: layer.depthCm[1] / 100,
+        color: layer.base,
+        moisture: layer.moisture,
+        temperatureC: layer.temperatureC,
+        ph: layer.ph,
+        soilLayer,
+      };
+    }),
   };
 });
 
@@ -2407,19 +2615,58 @@ function statusClass(s) {
 function onSoilSelect(layer) {
   if (!layer) return;
   placementType.value = null;
+  soilLayersExpanded.value = true;
   selectedObj.value = {
-    id: `soil-${selectedRegion.value.key}-${layer.key}`,
+    id: `soil-${layer.plotId || selectedRegion.value.key}-${layer.key}`,
     type: "soil",
     name: layer.name,
+    plotId: layer.plotId || null,
     status: "normal",
     desc: layer.description,
     soilLayer: layer,
   };
 }
 
+function inspectPlotSoilLayer(layer) {
+  onSoilSelect(layer);
+}
+
+function selectSoilProfileLayer(layer) {
+  if (layer?.soilLayer) onSoilSelect(layer.soilLayer);
+}
+
+function toggleSoilLayerExpansion() {
+  const next = !soilLayersExpanded.value;
+  const changed = next
+    ? sceneRef.value?.expandSoilInspectionLayers?.()
+    : sceneRef.value?.collapseSoilInspectionLayers?.();
+  if (changed) soilLayersExpanded.value = next;
+}
+
+function returnToPlotParcel() {
+  if (!lastPlotSelection.value) return;
+  sceneRef.value?.collapseSoilInspectionLayers?.();
+  soilLayersExpanded.value = false;
+  selectedObj.value = lastPlotSelection.value;
+  sceneRef.value?.clearSoilMarker?.();
+}
+
+function adjustSoilInspectionScale(factor) {
+  sceneRef.value?.adjustSoilInspectionScale?.(factor);
+}
+
+function resetSoilInspectionScale() {
+  sceneRef.value?.resetSoilInspectionScale?.();
+}
+
 function onSelect(obj) {
   if (obj?.type === "plot") {
     sceneView.value = selectedRegion.value.key;
+    lastPlotSelection.value = obj;
+    soilLayersExpanded.value = false;
+  } else if (!obj) {
+    lastPlotSelection.value = null;
+    soilLayersExpanded.value = false;
   }
   if (placementType.value && obj?.type === "plot") {
     if (componentScope.value === COMPONENT_SCOPES.GLOBAL) {
@@ -2476,12 +2723,26 @@ function onGroundClick(payload) {
     return;
   }
 
+  if (
+    sceneRef.value?.isGlobalPlacementAllowed &&
+    !sceneRef.value.isGlobalPlacementAllowed(type, point.x, point.z)
+  ) {
+    notify("全局设备不能放置在田块范围内，请放到外围大地块");
+    return;
+  }
+
+  const fallbackRotation = Math.atan2(point.x - 40, point.z);
   const placement = {
     x: Number(point.x.toFixed(2)),
     z: Number(point.z.toFixed(2)),
     // P10: 全局设备正面朝向全场几何中心 (40, 0)，与巡检初始 lookAt 保持一致
     // 模型正向为 -Z：rotationY = atan2(x - 40, z)
-    rotationY: Math.atan2(point.x - 40, point.z),
+    rotationY: sceneRef.value?.getGlobalDeviceRotation?.(
+      type,
+      point.x,
+      point.z,
+      fallbackRotation,
+    ) ?? fallbackRotation,
   };
   const result = componentManager.attach(GLOBAL_PLOT_ID, type, placement);
   if (!result.ok) {
@@ -2597,7 +2858,14 @@ function togglePlacement(type) {
     sceneRef.value?.exitInspectionView();
     inspectingCameraId.value = null;
   }
-  placementType.value = placementType.value === type ? null : type;
+  const next = placementType.value === type ? null : type;
+  if (next) {
+    sceneRef.value?.clearSelectionView?.();
+    selectedObj.value = null;
+    lastPlotSelection.value = null;
+    soilLayersExpanded.value = false;
+  }
+  placementType.value = next;
 }
 
 function setComponentScope(scope) {
@@ -2642,6 +2910,12 @@ function toggleComponent(component) {
     return;
   }
   sceneRef.value?.syncComponents();
+  const label = componentLabel(component);
+  if (nextEnabled) {
+    notify(`${label}自动控制已启用，达到调节条件时会自动开闸`);
+  } else {
+    notify(`${label}自动控制已停用`);
+  }
 }
 
 // P3: 组件对参数影响描述（从 farmComponentRates.js 读取）
@@ -2707,6 +2981,8 @@ function toggleInspectionView(component) {
 
 function clearSelection() {
   placementType.value = null;
+  soilLayersExpanded.value = false;
+  lastPlotSelection.value = null;
   if (inspectingCameraId.value) {
     sceneRef.value?.exitInspectionView();
     inspectingCameraId.value = null;
@@ -3273,10 +3549,85 @@ function doInspect() {
   }
 }
 
+function syncSelectedPlotRuntime() {
+  const selected = selectedObj.value;
+  if (selected?.type !== "plot" || !selected.waterSupply) return;
+  const runtime = sceneRef.value?.getPlotWaterSupply?.(selected.id);
+  if (!runtime) return;
+  Object.assign(selected.waterSupply, runtime);
+}
+
+function syncSelectedInfrastructureRuntime() {
+  const selected = selectedObj.value;
+  if (selected?.type !== "infrastructure") return;
+  const runtime = sceneRef.value?.getInfrastructureMeta?.(selected.id);
+  if (runtime) Object.assign(selected, runtime);
+}
+
+function syncWaterNetworkState() {
+  const state = sceneRef.value?.getWaterNetworkState?.();
+  if (state) Object.assign(waterNetworkState, state);
+}
+
+function toggleGlobalWaterGate(gate) {
+  const current = gate === "intake" ? waterNetworkState.intakeOpen : waterNetworkState.outfallOpen;
+  const applied = sceneRef.value?.setGlobalWaterGate?.(gate, !current);
+  if (!applied) {
+    notify("全局水网控制失败，请重新生成场景");
+    return;
+  }
+  syncWaterNetworkState();
+  syncSelectedPlotRuntime();
+  syncSelectedInfrastructureRuntime();
+  notify(gate === "intake"
+    ? `主进水总闸已${current ? "关闭" : "打开"}`
+    : `总出水口已${current ? "关闭" : "打开"}`);
+}
+
+function togglePlotGate(gate) {
+  const selected = selectedObj.value;
+  const supply = selected?.waterSupply;
+  if (selected?.type !== "plot" || !supply) return;
+  if (gate === "inlet" && !waterNetworkState.intakeOpen) {
+    notify("主进水总闸已关闭，请先在场景左上角打开总闸");
+    return;
+  }
+  if (gate === "outlet" && waterNetworkState.backpressure) {
+    notify("排水渠正在回压，请先打开总出水口释放渠道积水");
+    return;
+  }
+  const isOpen = gate === "inlet" ? supply.inletOpen : supply.outletOpen;
+  if (!isOpen) {
+    const range = getStageProfile(selectedPlotStage.value).ideal.waterLevelCm;
+    const level = Number(selectedPlotParams.value?.waterLevelCm) || 0;
+    if (gate === "outlet" && level <= range[0] + 0.05) {
+      notify(`当前水位已到阶段下限 ${range[0].toFixed(1)}cm，排水口保持关闭`);
+      return;
+    }
+    if (gate === "inlet" && level >= range[1] - 0.05) {
+      notify(`当前水位已到阶段上限 ${range[1].toFixed(1)}cm，进水口保持关闭`);
+      return;
+    }
+  }
+  const applied = sceneRef.value?.setPlotGate?.(selected.id, gate, !isOpen);
+  if (!applied) {
+    notify("闸门控制失败，请重新选择田块");
+    return;
+  }
+  syncSelectedPlotRuntime();
+  const label = gate === "inlet" ? "进水口" : "排水口";
+  notify(isOpen
+    ? `${label}已关闭`
+    : `${label}已打开，到达安全水位后自动关闭`);
+}
+
 function dispatchNow() {
   const dispatched = sceneRef.value?.dispatchNow?.();
   if (!dispatched) return;
   scanPlotAlerts();
+  syncWaterNetworkState();
+  syncSelectedPlotRuntime();
+  syncSelectedInfrastructureRuntime();
   notify("已执行一轮：环境前进 1 秒，控制设备按顺序调节一次");
 }
 
@@ -3292,9 +3643,15 @@ watch(
 onMounted(() => {
   updateClock();
   syncSelectedRegionToScenario();
+  syncWaterNetworkState();
   scanPlotAlerts();           // 首次扫描
   clockTimer = setInterval(updateClock, 1000);
-  alertsTimer = setInterval(scanPlotAlerts, 1000);  // P5: 每秒扫 — 和 simulation tick 对齐，UI 红 → 告警立即出
+  alertsTimer = setInterval(() => {
+    scanPlotAlerts();
+    syncWaterNetworkState();
+    syncSelectedPlotRuntime();
+    syncSelectedInfrastructureRuntime();
+  }, 1000);  // P5: 每秒扫 — 和 simulation tick 对齐，UI 红 → 告警立即出
   jitterTimer = setInterval(() => {
     soilMetrics.value.forEach((m) => {
       if (m.step) m.value = clamp(m.value + (Math.random() - 0.5) * m.step, 0, m.max);
@@ -3913,6 +4270,137 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 0 40px rgba(0, 120, 160, 0.12);
 }
 
+.water-master-panel {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  width: 228px;
+  padding: 9px;
+  border: 1px solid rgba(95, 195, 190, 0.26);
+  border-radius: 7px;
+  background: rgba(8, 23, 30, 0.88);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+
+.wm-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.wm-mark {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #5ed8ce;
+  box-shadow: 0 0 9px rgba(94, 216, 206, 0.8);
+}
+
+.wm-head div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wm-head strong {
+  color: #d9eeee;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.wm-head span:last-child {
+  color: #668387;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.wm-gates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wm-gate {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 5px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 6px;
+  border: 1px solid rgba(104, 132, 135, 0.24);
+  border-radius: 6px;
+  background: rgba(10, 31, 38, 0.74);
+  color: #7f9699;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.wm-gate svg {
+  grid-row: 1 / 3;
+  width: 16px;
+  height: 16px;
+}
+
+.wm-gate span {
+  min-width: 0;
+  font-size: 8px;
+  line-height: 1.2;
+}
+
+.wm-gate strong {
+  color: #a4b5b7;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.wm-gate:hover,
+.wm-gate:focus-visible {
+  outline: none;
+  border-color: rgba(122, 214, 205, 0.48);
+  color: #d6eeee;
+}
+
+.wm-gate.intake.active {
+  border-color: rgba(92, 222, 209, 0.52);
+  background: rgba(31, 105, 99, 0.42);
+  color: #85ece2;
+}
+
+.wm-gate.outfall.active {
+  border-color: rgba(222, 165, 75, 0.5);
+  background: rgba(102, 69, 27, 0.42);
+  color: #f0c271;
+}
+
+.wm-gate.blocked {
+  border-color: rgba(235, 173, 76, 0.62);
+}
+
+.wm-gate.active strong {
+  color: #ecfbf9;
+}
+
+.wm-warning {
+  margin: 7px 0 0;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(111, 72, 25, 0.36);
+  color: #eac07d;
+  font-size: 8px;
+  line-height: 1.35;
+}
+
 .scan-line {
   position: absolute;
   left: 0;
@@ -4134,6 +4622,7 @@ onBeforeUnmount(() => {
 .plot-warning-panel,
 .plot-components-panel,
 .plot-layout-panel,
+.plot-water-supply-panel,
 .soil-layer-inspector,
 .component-detail {
   margin-top: 12px;
@@ -4141,6 +4630,406 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(115, 180, 190, 0.16);
   border-radius: 10px;
   background: rgba(5, 18, 26, 0.42);
+}
+
+.plot-water-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 9px;
+  color: #93b7bd;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.plot-water-flow span {
+  padding: 3px 6px;
+  border: 1px solid rgba(102, 201, 194, 0.18);
+  border-radius: 5px;
+  background: rgba(31, 81, 82, 0.26);
+}
+
+.plot-water-flow span.is-field {
+  border-color: rgba(226, 177, 96, 0.36);
+  background: rgba(100, 71, 31, 0.25);
+  color: #f1d59d;
+}
+
+.plot-water-flow i {
+  color: #5e8b90;
+  font-style: normal;
+}
+
+.plot-water-runtime {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plot-water-runtime span {
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(14, 37, 44, 0.6);
+  color: #728c93;
+  font-size: 9px;
+}
+
+.plot-water-runtime span.open {
+  background: rgba(46, 121, 115, 0.3);
+  color: #83e5dc;
+}
+
+.plot-water-runtime span.open.drain {
+  background: rgba(126, 89, 34, 0.3);
+  color: #efc477;
+}
+
+.plot-gate-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plot-gate-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 31px;
+  padding: 5px 7px;
+  border: 1px solid rgba(104, 132, 135, 0.28);
+  border-radius: 5px;
+  background: rgba(11, 30, 36, 0.72);
+  color: #9ab0b5;
+  font-size: 9px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.plot-gate-button svg {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+}
+
+.plot-gate-button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plot-gate-button:hover,
+.plot-gate-button:focus-visible {
+  outline: none;
+  border-color: rgba(127, 211, 201, 0.5);
+  color: #d9f1ee;
+}
+
+.plot-gate-button.inlet.active {
+  border-color: rgba(102, 221, 209, 0.56);
+  background: rgba(35, 111, 104, 0.36);
+  color: #8df0e6;
+}
+
+.plot-gate-button.outlet.active {
+  border-color: rgba(227, 176, 95, 0.58);
+  background: rgba(112, 75, 28, 0.38);
+  color: #f2c879;
+}
+
+.infrastructure-inspector {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid rgba(102, 201, 194, 0.18);
+  border-radius: 6px;
+  background: rgba(5, 18, 26, 0.42);
+}
+
+.infrastructure-head {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+}
+
+.infrastructure-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(102, 221, 209, 0.34);
+  border-radius: 6px;
+  background: rgba(31, 81, 82, 0.3);
+  color: #7edbd2;
+}
+
+.infrastructure-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.infrastructure-head strong {
+  display: block;
+  min-width: 0;
+  color: #d8e8e9;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.infrastructure-head > div span {
+  display: block;
+  margin-top: 2px;
+  color: #789298;
+  font-size: 9px;
+}
+
+.infrastructure-state {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: rgba(77, 88, 91, 0.34);
+  color: #9aa9ac;
+  font-size: 9px;
+}
+
+.infrastructure-state.open {
+  background: rgba(46, 121, 115, 0.32);
+  color: #8ae9df;
+}
+
+.infrastructure-properties {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+
+.infrastructure-properties div {
+  min-width: 0;
+  padding: 6px;
+  border-radius: 5px;
+  background: rgba(11, 31, 38, 0.56);
+}
+
+.infrastructure-properties dt {
+  color: #71898e;
+  font-size: 8px;
+}
+
+.infrastructure-properties dd {
+  margin: 3px 0 0;
+  color: #b8cbcf;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.infrastructure-properties dd.is-open {
+  color: #82e5dc;
+}
+
+.plot-span-inline {
+  padding: 2px 6px;
+  border: 1px solid rgba(126, 174, 161, 0.24);
+  border-radius: 4px;
+  background: rgba(34, 62, 56, 0.42);
+  color: #9fc1b5;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.plot-soil-store-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 10px 10px;
+  border: 1px solid rgba(137, 175, 128, 0.2);
+  border-radius: 7px;
+  background: rgba(10, 25, 24, 0.58);
+}
+
+.plot-soil-store-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plot-soil-store-meta > div:first-child {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: #8ea49c;
+  font-size: 9px;
+}
+
+.plot-soil-store-meta strong {
+  color: #c4d8cf;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.plot-soil-store-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+}
+
+.plot-soil-quick-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  padding: 7px 8px;
+  border: 1px solid rgba(118, 174, 157, 0.16);
+  border-radius: 6px;
+  background: rgba(11, 28, 27, 0.46);
+}
+
+.plot-soil-quick-actions .plot-soil-expand-btn {
+  flex: 1;
+}
+
+.plot-soil-store-actions button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid rgba(137, 190, 171, 0.24);
+  border-radius: 6px;
+  background: rgba(7, 24, 26, 0.72);
+  color: #9cc8b8;
+  cursor: pointer;
+}
+
+.plot-soil-store-actions button:hover,
+.plot-soil-store-actions button:focus-visible {
+  border-color: rgba(112, 226, 190, 0.58);
+  background: rgba(25, 73, 67, 0.78);
+  color: #a8f3d7;
+  outline: none;
+}
+
+.plot-soil-store-actions svg {
+  width: 14px;
+  height: 14px;
+}
+
+.plot-soil-store-stack {
+  display: flex;
+  height: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(210, 228, 214, 0.14);
+  border-radius: 4px;
+  background: #17201d;
+}
+
+.plot-soil-store-stack span {
+  min-width: 4px;
+  border-right: 1px solid rgba(9, 17, 16, 0.46);
+}
+
+.plot-soil-store-stack span:last-child {
+  border-right: 0;
+}
+
+.plot-soil-store-list {
+  display: grid;
+  gap: 4px;
+}
+
+.plot-soil-store-row {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: rgba(15, 34, 33, 0.55);
+  color: #9eb5ae;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plot-soil-store-row:hover,
+.plot-soil-store-row:focus-visible {
+  border-color: rgba(111, 205, 174, 0.34);
+  background: rgba(23, 52, 47, 0.72);
+  outline: none;
+}
+
+.plot-soil-store-row i {
+  width: 7px;
+  height: 24px;
+  border-radius: 2px;
+}
+
+.plot-soil-store-row > span:nth-child(2) {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.plot-soil-store-row strong,
+.plot-soil-store-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot-soil-store-row strong {
+  color: #cbded6;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.plot-soil-store-row small,
+.plot-soil-store-row > span.num {
+  color: #7f9892;
+  font-size: 8px;
+}
+
+.plot-soil-store-row > span.num {
+  white-space: nowrap;
+}
+
+.plot-soil-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid rgba(118, 195, 163, 0.28);
+  border-radius: 6px;
+  background: rgba(24, 61, 50, 0.54);
+  color: #a7d8c2;
+  font-size: 9px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.plot-soil-expand-btn:hover,
+.plot-soil-expand-btn:focus-visible {
+  border-color: rgba(120, 232, 190, 0.58);
+  background: rgba(31, 84, 66, 0.72);
+  color: #c1f5dc;
+  outline: none;
+}
+
+.plot-soil-expand-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .soil-layer-inspector {
@@ -5131,12 +6020,15 @@ onBeforeUnmount(() => {
 
 .sp-body {
   display: flex;
+  align-items: stretch;
   gap: 10px;
 }
 
 .sp-stack {
+  flex: 0 0 34px;
   width: 34px;
-  height: 132px;
+  height: auto;
+  min-height: 132px;
   display: flex;
   flex-direction: column;
   border-radius: 6px;
@@ -5158,7 +6050,26 @@ onBeforeUnmount(() => {
 }
 
 .sp-item {
-  padding: 4px 0;
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sp-item:hover,
+.sp-item:focus-visible {
+  border-color: rgba(89, 180, 189, 0.24);
+  background: rgba(35, 93, 97, 0.22);
+  outline: none;
+}
+
+.sp-item.is-selected {
+  border-color: rgba(92, 218, 190, 0.44);
+  background: rgba(42, 126, 108, 0.28);
 }
 
 .sp-name-row {

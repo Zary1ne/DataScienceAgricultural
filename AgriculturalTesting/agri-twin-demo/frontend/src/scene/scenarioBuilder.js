@@ -13,6 +13,8 @@ export const SCENARIO_LIMITS = Object.freeze({
 
 export const SCENARIO_TERRAIN_KEYS = Object.freeze(['plain', 'hill', 'south', 'mountain', 'east']);
 
+export const SCENARIO_BUND_WIDTH_M = 1.0;
+
 const TERRAIN_COLUMNS = Object.freeze({ plain: 5, hill: 5, south: 5, mountain: 5, east: 5 });
 const TERRAIN_PREFIX = Object.freeze({ plain: 'Plain', hill: 'Hill', south: 'Karst', mountain: 'Mountain', east: 'Valley' });
 
@@ -45,7 +47,7 @@ function cellLayout(terrainKey, count, areaMu, regionId) {
   if (count <= 0) return [];
   const columns = Math.min(TERRAIN_COLUMNS[terrainKey] || 5, count);
   const rows = Math.ceil(count / columns);
-  const spacing = cellDimensions(areaMu).widthM + 0.4;
+  const spacing = cellDimensions(areaMu).widthM + SCENARIO_BUND_WIDTH_M;
   const cells = [];
   let ordinal = 0;
 
@@ -94,8 +96,8 @@ function finalizeRegion(cells, meta) {
   const maxX = Math.max(...cells.map((cell) => cell.centerXZ.x + cell.widthM / 2));
   const minZ = Math.min(...cells.map((cell) => cell.centerXZ.z - cell.depthM / 2));
   const maxZ = Math.max(...cells.map((cell) => cell.centerXZ.z + cell.depthM / 2));
-  const totalWidthM = maxX - minX + 0.8;
-  const totalDepthM = maxZ - minZ + 0.8;
+  const totalWidthM = maxX - minX + SCENARIO_BUND_WIDTH_M * 2;
+  const totalDepthM = maxZ - minZ + SCENARIO_BUND_WIDTH_M * 2;
   return {
     ...meta,
     originXZ: { x: 40, z: 0 },
@@ -103,7 +105,7 @@ function finalizeRegion(cells, meta) {
     rows: Math.max(0, ...cells.map((cell) => cell.row)),
     columns: Math.max(0, ...cells.map((cell) => cell.column)),
     cellSizeM: cells[0]?.widthM || 10,
-    leveeWidthM: 0.4,
+    leveeWidthM: SCENARIO_BUND_WIDTH_M,
     totalWidthM,
     totalDepthM,
     viewRadiusM: Math.max(totalWidthM, totalDepthM) / 2 + 4,

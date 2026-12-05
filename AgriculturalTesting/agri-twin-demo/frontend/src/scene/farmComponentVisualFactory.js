@@ -605,42 +605,80 @@ function createDrainageStationModel(group) {
 
 // 全局灌溉站 — 大田外围的集中供水泵房、储水罐、双路供水管和喷流
 function createIrrigationStationModel(group) {
-  const BODY = 0x2f7180;
-  const TRIM = 0x244b57;
-  const PIPE = 0x5f9bab;
+  const BODY = 0x356f78;
+  const BODY_DARK = 0x244e56;
+  const TRIM = 0x8da2a5;
+  const PIPE = 0x5c9daa;
   const WATER = 0x55d7ff;
 
-  addMesh(group, new THREE.BoxGeometry(2.6, 0.14, 1.8), 0x8d99a3, { x: 0, y: 0.07, z: 0 });
-  addMesh(group, new THREE.BoxGeometry(1.2, 0.94, 1.4), BODY, { x: 0.58, y: 0.61, z: 0 });
-  addMesh(group, new THREE.BoxGeometry(1.32, 0.08, 1.52), TRIM, { x: 0.58, y: 1.12, z: 0 });
-
-  // 储水罐与加固环
-  addMesh(group, new THREE.CylinderGeometry(0.56, 0.56, 1.28, 12), BODY, { x: -0.58, y: 0.78, z: 0 });
-  addMesh(group, new THREE.CylinderGeometry(0.6, 0.6, 0.08, 12), TRIM, { x: -0.58, y: 1.45, z: 0 });
-  [0.42, 0.82, 1.16].forEach((y) => {
-    const band = addMesh(group, new THREE.TorusGeometry(0.57, 0.018, 5, 14), TRIM, {
-      x: -0.58, y, z: 0,
-    });
-    band.rotation.x = Math.PI / 2;
+  // 独立设施地坪与检修通道
+  addMesh(group, new THREE.BoxGeometry(3.4, 0.14, 2.35), 0x8d969c, { x: 0, y: 0.07, z: 0 });
+  addMesh(group, new THREE.BoxGeometry(3.18, 0.025, 2.12), 0x69767b, { x: 0, y: 0.153, z: 0 });
+  [-1.48, 1.48].forEach((x) => {
+    addMesh(group, new THREE.BoxGeometry(0.12, 0.018, 2.05), 0xd1b84f, { x, y: 0.17, z: 0 });
   });
 
-  // 检修门、控制柜和供水压力屏
-  addMesh(group, new THREE.BoxGeometry(0.48, 0.66, 0.04), 0x315f6a, { x: 0.52, y: 0.6, z: -0.725 });
-  addMesh(group, new THREE.BoxGeometry(0.26, 0.48, 0.16), 0x18343d, { x: 0.98, y: 0.38, z: -0.76 });
-  addMesh(group, new THREE.BoxGeometry(0.18, 0.09, 0.02), WATER, { x: 0.98, y: 0.5, z: -0.845 }, { basic: true });
+  // 低矮工业泵房
+  addMesh(group, new THREE.BoxGeometry(1.42, 0.96, 1.52), BODY, { x: 0.62, y: 0.65, z: 0 });
+  addMesh(group, new THREE.BoxGeometry(1.54, 0.1, 1.64), BODY_DARK, { x: 0.62, y: 1.18, z: 0 });
+  addMesh(group, new THREE.BoxGeometry(0.52, 0.68, 0.04), 0x17343c, { x: 0.52, y: 0.62, z: -0.78 });
+  addMesh(group, new THREE.BoxGeometry(0.16, 0.34, 0.03), WATER, { x: 0.52, y: 0.78, z: -0.806 }, { basic: true });
+  addMesh(group, new THREE.BoxGeometry(0.34, 0.22, 0.04), 0x9db8bd, { x: 0.92, y: 0.8, z: -0.78 });
 
-  // 两路供水管伸向田块一侧，并配置可见喷流
+  // 双立式储水罐
+  [-0.52, 0.52].forEach((z, index) => {
+    addMesh(group, new THREE.CylinderGeometry(0.38, 0.38, 1.22, 12), BODY, {
+      x: -0.7, y: 0.77, z,
+    });
+    addMesh(group, new THREE.CylinderGeometry(0.41, 0.41, 0.07, 12), TRIM, {
+      x: -0.7, y: 1.4, z,
+    });
+    addMesh(group, new THREE.CylinderGeometry(0.3, 0.36, 0.1, 12), BODY_DARK, {
+      x: -0.7, y: 0.16, z,
+    });
+    addMesh(group, new THREE.CylinderGeometry(0.42, 0.42, 0.055, 12), index ? 0x5f7579 : 0x48666c, {
+      x: -0.7, y: 0.48, z,
+    });
+  });
+
+  // 顶部检修梯和通气管
+  addMesh(group, new THREE.BoxGeometry(0.08, 1.05, 0.08), TRIM, { x: 0.0, y: 0.68, z: 0.63 });
+  for (let step = 0; step < 5; step += 1) {
+    addMesh(group, new THREE.BoxGeometry(0.26, 0.025, 0.035), TRIM, {
+      x: 0.0, y: 0.34 + step * 0.16, z: 0.63,
+    });
+  }
+  addMesh(group, new THREE.CylinderGeometry(0.075, 0.095, 0.45, 8), PIPE, {
+    x: 1.0, y: 1.45, z: 0.42,
+  });
+
+  // 控制柜、压力表和检修阀
+  addMesh(group, new THREE.BoxGeometry(0.3, 0.56, 0.22), 0x1d3b42, { x: 0.24, y: 0.44, z: -0.92 });
+  const gauge = addMesh(group, new THREE.CylinderGeometry(0.1, 0.1, 0.035, 12), 0xe5ecec, {
+    x: -0.22, y: 0.7, z: -0.91,
+  });
+  gauge.rotation.x = Math.PI / 2;
+  addMesh(group, new THREE.CylinderGeometry(0.025, 0.025, 0.18, 8), TRIM, {
+    x: -0.22, y: 0.5, z: -0.91,
+  });
+
+  // 两路供水主管：泵房 -> 朝田弯头 -> 下喷流
   const jets = [];
+  const rotors = [];
   [-0.42, 0.42].forEach((pz) => {
     const supply = addMesh(
       group,
-      new THREE.CylinderGeometry(0.13, 0.13, 0.94, 9),
+      new THREE.CylinderGeometry(0.12, 0.12, 1.08, 9),
       PIPE,
-      { x: -1.42, y: 0.5, z: pz }
+      { x: -1.46, y: 0.55, z: pz }
     );
     supply.rotation.z = Math.PI / 2;
-    addMesh(group, new THREE.SphereGeometry(0.15, 9, 7), TRIM, { x: -1.9, y: 0.5, z: pz });
-    addMesh(group, new THREE.CylinderGeometry(0.13, 0.09, 0.34, 9), TRIM, { x: -1.9, y: 0.33, z: pz });
+    addMesh(group, new THREE.CylinderGeometry(0.15, 0.15, 0.1, 10), TRIM, {
+      x: -0.92, y: 0.55, z: pz,
+    }).rotation.z = Math.PI / 2;
+    addMesh(group, new THREE.SphereGeometry(0.15, 9, 7), TRIM, { x: -2.02, y: 0.55, z: pz });
+    addMesh(group, new THREE.CylinderGeometry(0.13, 0.09, 0.34, 9), TRIM, { x: -2.02, y: 0.36, z: pz });
+    addMesh(group, new THREE.BoxGeometry(0.1, 0.36, 0.1), BODY_DARK, { x: -1.72, y: 0.2, z: pz });
 
     const jet = new THREE.Mesh(
       new THREE.CylinderGeometry(0.11, 0.035, 0.42, 9),
@@ -651,19 +689,30 @@ function createIrrigationStationModel(group) {
         depthWrite: false,
       })
     );
-    jet.position.set(-1.9, 0.12, pz);
+    jet.position.set(-2.02, 0.12, pz);
     jet.visible = false;
     jet.userData.keepMaterialState = true;
     group.add(jet);
     jets.push(jet);
+
+    const rotor = new THREE.Group();
+    rotor.position.set(0.7, 1.31, pz < 0 ? -0.42 : 0.42);
+    addMesh(rotor, new THREE.CylinderGeometry(0.07, 0.07, 0.08, 10), 0x91b4bb, { x: 0, y: 0, z: 0 });
+    for (let blade = 0; blade < 4; blade += 1) {
+      const mesh = addMesh(rotor, new THREE.BoxGeometry(0.34, 0.025, 0.07), 0xa9c6ca, { x: 0, y: 0.02, z: 0 });
+      mesh.rotation.y = blade * Math.PI / 2;
+    }
+    group.add(rotor);
+    rotors.push(rotor);
   });
   group.userData.irrigationJets = jets;
+  group.userData.irrigationRotors = rotors;
 
   const indicator = new THREE.Mesh(
-    new THREE.SphereGeometry(0.07, 10, 8),
+    new THREE.SphereGeometry(0.085, 10, 8),
     new THREE.MeshBasicMaterial({ color: 0x6b7c86 })
   );
-  indicator.position.set(-0.58, 1.54, 0);
+  indicator.position.set(0.22, 1.32, -0.72);
   group.add(indicator);
   group.userData.irrigationIndicator = indicator;
 }

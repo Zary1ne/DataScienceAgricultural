@@ -15,7 +15,10 @@
     "test:components": "node --test tests/farmComponents.test.js",
     "test:catalog": "node --test tests/farmComponentCatalog.test.js",
     "test:layout": "node --test tests/scenarioLayout.test.js",
-    "test:soil": "node --test tests/soilProfiles.test.js"
+    "test:soil": "node --test tests/soilProfiles.test.js",
+    "test:plot-soil": "node --test tests/plotSoilModel.test.js",
+    "test:hydrology": "node --test tests/hydrology.test.js",
+    "test:hydraulic": "node --test tests/hydrologySimulation.test.js"
   },
   "dependencies": {
     "dompurify": "^3.5.0",

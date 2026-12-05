@@ -168,7 +168,9 @@ function createIdentityMatrix() {
 
 export function getRiceDetailProfile(plotCount) {
   const count = Math.max(1, Number(plotCount) || 1);
-  const detailFactor = THREE.MathUtils.clamp(1 + (25 - count) / 24 * 0.36, 1, 1.36);
+  const detailFactor = count <= 25
+    ? THREE.MathUtils.clamp(1 + (25 - count) / 24 * 0.36, 1, 1.36)
+    : THREE.MathUtils.clamp(1 - (count - 25) / 25 * 0.36, 0.64, 1);
   return {
     detailFactor,
     nearCount: Math.min(PLANTS_PER_PLOT, Math.round(VISIBLE_PLANT_COUNT * detailFactor)),
@@ -184,6 +186,7 @@ export function createRiceInstanceBatches(
   regions = REGION_CONFIGS,
   selectedPlotId = null
 ) {
+  const plotCount = regions.reduce((total, region) => total + region.cells.length, 0);
   const configuredModelKeys = new Set(
     regions.flatMap((region) => region.cells.map((cell) => cell.plantModelKey))
   );
@@ -192,7 +195,9 @@ export function createRiceInstanceBatches(
   }
   const plantModelKey = configuredModelKeys.values().next().value || PROCEDURAL_RICE_MODEL_KEY;
   const factory = new ProceduralRiceFactory();
-  const prototype = factory.createPlant(plantModelKey);
+  const prototype = factory.createPlant(plantModelKey, {
+    detail: plotCount > 25 ? 'low' : 'high',
+  });
   const prototypeMeshes = [];
   prototype.traverse((object) => {
     if (object.isMesh && object.userData.batchPartKey) prototypeMeshes.push(object);
@@ -203,7 +208,6 @@ export function createRiceInstanceBatches(
     uWindSpeed: { value: 0.1 },
   };
   // P4 性能：随镜头距离动态调整每地块渲染株数（LOD）
-  const plotCount = regions.reduce((total, region) => total + region.cells.length, 0);
   const {
     nearCount: LOD_NEAR_COUNT,
     farCount: LOD_FAR_COUNT,
@@ -211,7 +215,11 @@ export function createRiceInstanceBatches(
     farDistance: LOD_FAR_DISTANCE,
     midDistance: LOD_MID_DISTANCE,
   } = getRiceDetailProfile(plotCount);
-  let lodVisibleCount = LOD_NEAR_COUNT;
+  const plantSlotCount = plotCount >= 50 ? 56 : plotCount > 25 ? 72 : PLANTS_PER_PLOT;
+  const nearCount = Math.min(LOD_NEAR_COUNT, plantSlotCount);
+  const midCount = Math.min(LOD_MID_COUNT, plantSlotCount);
+  const farCount = Math.min(LOD_FAR_COUNT, plantSlotCount);
+  let lodVisibleCount = nearCount;
   const batches = new Map(
     prototypeMeshes.map((mesh) => [
       mesh.userData.batchPartKey,
@@ -259,7 +267,7 @@ export function createRiceInstanceBatches(
       : (STAGE_FALLBACK_PROGRESS[params.growthStage] ?? 32);
     const partVisibility = getRicePartVisibility(progress);
     const maturityCompact = maturityCompactAt(progress);
-    const baseVisibleCount = selected ? PLANTS_PER_PLOT : lodVisibleCount;
+    const baseVisibleCount = selected ? plantSlotCount : lodVisibleCount;
     const visibleCount = maturityVisibleCountAt(baseVisibleCount, progress);
     const healthPct = Number.isFinite(params.healthPct) ? params.healthPct : 100;
     // 环境胁迫（P1 的 PlotState.stressed）或健康值过低 → 枯黄 + 停止长高
@@ -304,7 +312,7 @@ export function createRiceInstanceBatches(
 
     // 先刷新可见性掩码，保证矩阵写入跳过的是「本次」隐藏的植株
     if (visibilityChanged) {
-      plot.mask = createVisibilityMask(plot.id, visibleCount);
+      plot.mask = createVisibilityMask(plot.id, visibleCount, plantSlotCount);
     }
 
     if (matrixChanged) {
@@ -314,7 +322,7 @@ export function createRiceInstanceBatches(
         (1 - 0.82 * harvestStep);
       const bush = bushinessAt(progress);
       const droop = droopAt(progress) * (stressed ? 1.6 : 1);
-      for (let plantIndex = 0; plantIndex < PLANTS_PER_PLOT; plantIndex += 1) {
+      for (let plantIndex = 0; plantIndex < plantSlotCount; plantIndex += 1) {
         // LOD 隐藏的植株不必重算矩阵，省下约 27% 的 CPU 写入
         if (plot.mask && plot.mask[plantIndex] !== 1) continue;
         const plant = plot.layout[plantIndex];
@@ -340,7 +348,7 @@ export function createRiceInstanceBatches(
         }
       }
       for (const batch of batches.values()) {
-        addAttributeRange(batch.mesh.instanceMatrix, plot.range.start, PLANTS_PER_PLOT, 16);
+        addAttributeRange(batch.mesh.instanceMatrix, plot.range.start, plantSlotCount, 16);
       }
     }
 
@@ -351,7 +359,7 @@ export function createRiceInstanceBatches(
           plot.range.start,
           plot.range.end
         );
-        addAttributeRange(batch.attributes.growth, plot.range.start, PLANTS_PER_PLOT, 1);
+        addAttributeRange(batch.attributes.growth, plot.range.start, plantSlotCount, 1);
       }
     }
 
@@ -368,12 +376,12 @@ export function createRiceInstanceBatches(
         if (colorHarvestStep > 0) {
           scratchBaseColor.lerp(stubbleColor, colorHarvestStep * 0.85);
         }
-        for (let plantIndex = 0; plantIndex < PLANTS_PER_PLOT; plantIndex += 1) {
+        for (let plantIndex = 0; plantIndex < plantSlotCount; plantIndex += 1) {
           const variation = 0.96 + hash01(plot.id, plantIndex, "color") * 0.08;
           scratchPlantColor.copy(scratchBaseColor).multiplyScalar(variation);
           batch.mesh.setColorAt(plot.range.start + plantIndex, scratchPlantColor);
         }
-        addAttributeRange(batch.mesh.instanceColor, plot.range.start, PLANTS_PER_PLOT, 3);
+        addAttributeRange(batch.mesh.instanceColor, plot.range.start, plantSlotCount, 3);
       }
       plot.colorProgress = progress;
     }
@@ -383,11 +391,11 @@ export function createRiceInstanceBatches(
       for (const batch of batches.values()) {
         const visibleAttribute = batch.attributes.visible;
         const partVisible = partVisibility[batch.key] === true;
-        for (let plantIndex = 0; plantIndex < PLANTS_PER_PLOT; plantIndex += 1) {
+        for (let plantIndex = 0; plantIndex < plantSlotCount; plantIndex += 1) {
           const visible = densityMask[plantIndex] === 1 && partVisible;
           visibleAttribute.array[plot.range.start + plantIndex] = visible ? 1 : 0;
         }
-        addAttributeRange(visibleAttribute, plot.range.start, PLANTS_PER_PLOT, 1);
+        addAttributeRange(visibleAttribute, plot.range.start, plantSlotCount, 1);
       }
     }
 
@@ -403,10 +411,13 @@ export function createRiceInstanceBatches(
 
   for (const region of regions) {
     for (const cell of region.cells) {
-      const range = getPlotInstanceRange(plotOrdinal);
+      const range = {
+        start: plotOrdinal * plantSlotCount,
+        end: (plotOrdinal + 1) * plantSlotCount,
+      };
       const layout = createPlotPlantLayout(
         cell.id,
-        PLANTS_PER_PLOT,
+        plantSlotCount,
         cell.widthM,
         cell.depthM
       );
@@ -434,7 +445,7 @@ export function createRiceInstanceBatches(
       updatePlot(plot, true);
 
       // 根部暗色圆片：每株一个，静态矩阵，只在初始化时写一次
-      for (let plantIndex = 0; plantIndex < PLANTS_PER_PLOT; plantIndex += 1) {
+      for (let plantIndex = 0; plantIndex < plantSlotCount; plantIndex += 1) {
         const plant = layout[plantIndex];
         const shadowScale = 0.82 + hash01(cell.id, plantIndex, "clump-shadow") * 0.36;
         scratchObject.position.set(
@@ -447,17 +458,17 @@ export function createRiceInstanceBatches(
         scratchObject.updateMatrix();
         clumpShadows.setMatrixAt(range.start + plantIndex, scratchObject.matrix);
       }
-      addAttributeRange(clumpShadows.instanceMatrix, range.start, PLANTS_PER_PLOT, 16);
+      addAttributeRange(clumpShadows.instanceMatrix, range.start, plantSlotCount, 16);
 
       for (const batch of batches.values()) {
         const { phase, swayAmp } = batch.attributes;
-        for (let plantIndex = 0; plantIndex < PLANTS_PER_PLOT; plantIndex += 1) {
+        for (let plantIndex = 0; plantIndex < plantSlotCount; plantIndex += 1) {
           const index = range.start + plantIndex;
           phase.array[index] = layout[plantIndex].phase;
           swayAmp.array[index] = layout[plantIndex].swayAmp;
         }
-        addAttributeRange(phase, range.start, PLANTS_PER_PLOT, 1);
-        addAttributeRange(swayAmp, range.start, PLANTS_PER_PLOT, 1);
+        addAttributeRange(phase, range.start, plantSlotCount, 1);
+        addAttributeRange(swayAmp, range.start, plantSlotCount, 1);
       }
       plotOrdinal += 1;
     }
@@ -474,10 +485,10 @@ export function createRiceInstanceBatches(
     harvestAmount = THREE.MathUtils.clamp(Number(nextHarvestAmount) || 0, 0, 1);
     // LOD：镜头越远，渲染的植株越少；阈值切换时重写一次 aVisible
     const nextLod = cameraDistance > LOD_FAR_DISTANCE
-      ? LOD_FAR_COUNT
+      ? farCount
       : cameraDistance > LOD_MID_DISTANCE
-        ? LOD_MID_COUNT
-        : LOD_NEAR_COUNT;
+        ? midCount
+        : nearCount;
     if (nextLod !== lodVisibleCount) {
       lodVisibleCount = nextLod;
       plots.forEach((plot) => {
@@ -517,5 +528,14 @@ export function createRiceInstanceBatches(
     clumpShadowMaterial.dispose();
   }
 
-  return { root, batches, plotRanges, update, setGlobalInstanceLimit, dispose };
+  return {
+    root,
+    batches,
+    plotRanges,
+    plantSlotCount,
+    instanceCapacity: plotCount * plantSlotCount,
+    update,
+    setGlobalInstanceLimit,
+    dispose,
+  };
 }

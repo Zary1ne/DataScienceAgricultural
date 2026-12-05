@@ -1,4 +1,5 @@
 import { hash01 } from "./riceBatchMath.js";
+import { createPlotEnvironmentBias } from "./plotEnvironmentModel.js";
 import {
   AMBIENT_CO2_PPM,
   BASE_CO2_UPTAKE_PPM_PER_SECOND,
@@ -39,6 +40,25 @@ export function limitDrainageToFloor(componentEffects, waterLevelCm, floorCm, dt
     return { ...componentEffects, waterLevelCmPerSecond: -allowedDropCm / dt };
   }
   return componentEffects;
+}
+
+export function applyHydraulicHumidityFeedback(params, dt, flows = {}) {
+  if (!params) return params;
+  const stepSeconds = Math.max(0, Number(dt) || 0);
+  const inletFlow = Math.max(0, Number(flows.inletFlowCmPerSecond) || 0);
+  const outletFlow = Math.max(0, Number(flows.outletFlowCmPerSecond) || 0);
+  const previousHumidityPct = Number(flows.previousHumidityPct);
+  const inletEvaporation = inletFlow * 1.2;
+  const drainageLoss = outletFlow * 0.55;
+  let humidityPct = clamp(
+    params.humidityPct + (inletEvaporation - drainageLoss) * stepSeconds,
+    0,
+    100,
+  );
+  if (inletFlow > 0.001 && outletFlow <= 0.001 && Number.isFinite(previousHumidityPct)) {
+    humidityPct = Math.max(humidityPct, previousHumidityPct);
+  }
+  return { ...params, humidityPct };
 }
 
 /** 顺序调度时只应用单个组件的脉冲，不重复推进天气和环境回归。 */
@@ -110,6 +130,7 @@ export function update(dt, environment) {
   }
   snap = snap || ACTUAL_WEATHER_DEFAULTS;
   const plotId = String(environment.plotId || "default-plot");
+  const environmentBias = createPlotEnvironmentBias(plotId);
   const evaporationFactor = 0.9 + hash01(plotId, 0, "evaporation") * 0.2;
   const co2UptakeFactor = 0.9 + hash01(plotId, 0, "co2-uptake") * 0.2;
   const rainfallRate =
@@ -169,7 +190,8 @@ export function update(dt, environment) {
     params.co2Ppm >= CO2_PHYSICAL_LIMITS_PPM.max
       ? Math.min(0, componentEffects.co2SupplyPpmPerSecond)
       : componentEffects.co2SupplyPpmPerSecond;
-  const co2Delta = (AMBIENT_CO2_PPM - params.co2Ppm) * co2VentilationRate - uptakeRate;
+  const ambientCo2Ppm = AMBIENT_CO2_PPM + environmentBias.co2Ppm;
+  const co2Delta = (ambientCo2Ppm - params.co2Ppm) * co2VentilationRate - uptakeRate;
   let co2Next = params.co2Ppm + (co2Delta + co2SupplyGain) * dt;
   if (co2VentilationRate > 0 && co2Next < CO2_VENTILATION_FLOOR_PPM && co2Next < params.co2Ppm) {
     // 拆出"不含通风"的结果：通风最多把 CO2 压到 350ppm，光合作用消耗另行受最终下限约束
@@ -195,9 +217,11 @@ export function update(dt, environment) {
     const coolingFloor = Math.max(10, Number(snap.ambientTemperatureC) || 10);
     if (params.temperatureC <= coolingFloor) activeScale = 0;
   }
+  const ambientTemperatureC =
+    (Number(snap.ambientTemperatureC) || 25) + environmentBias.temperatureC;
   const temperatureC = clamp(
     params.temperatureC +
-      ((snap.ambientTemperatureC - params.temperatureC) *
+      ((ambientTemperatureC - params.temperatureC) *
         temperatureReturnRate +
         activeRate * activeScale) *
         dt,
@@ -210,7 +234,11 @@ export function update(dt, environment) {
   //  ① 组件直接影响：灌溉 +0.05/s（主要驱动力）
   //  ② 水位耦合：水面越高蒸发越快，湿度涨得越快（4cm → +0.032/s, 10cm → +0.08/s）
   //  ③ 环境回归：天气环境湿度往当前值拉（系数 0.003，比之前 0.008 温和很多）
-  const ambientHumidityPct = Number(snap.humidity) || 60;
+  const ambientHumidityPct = clamp(
+    (Number(snap.humidity) || 60) + environmentBias.humidityPct,
+    0,
+    100,
+  );
   // 通风会加快湿度回归速度（风越大湿气交换越快），但不直接改变目标湿度
   const ambientHumidityReturnRate = 0.003 + componentEffects.co2VentilationRate * 0.4;
   // 水位耦合：水越深，蒸发越多 → 空气中的湿度涨得越快
@@ -223,7 +251,10 @@ export function update(dt, environment) {
       : componentEffects.humidityPctPerSecond;
   // P15: 排水泵在土壤/空气湿度极高（>90%）时辅助降湿（要压过水面蒸发耦合）
   const drainageHumidityAssist =
-    componentEffects.waterLevelCmPerSecond < 0 && params.humidityPct > 90 ? -0.06 : 0;
+    (componentEffects.waterLevelCmPerSecond < 0 || componentEffects.hydraulicDrainage) &&
+    params.humidityPct > 90
+      ? -0.06
+      : 0;
   const humidityPct = clamp(
     params.humidityPct +
       ((ambientHumidityPct - params.humidityPct) * ambientHumidityReturnRate +

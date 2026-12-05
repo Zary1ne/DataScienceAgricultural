@@ -1,0 +1,6 @@
+{
+  "stages": ["germination", "seedling", "tillering", "jointing", "heading", "filling", "maturity"],
+  "engine": "EEVEE",
+  "res": [820, 820],
+  "render": false
+}

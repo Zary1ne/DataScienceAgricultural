@@ -1,36 +1,13 @@
-﻿<script setup>
+<script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import {
-  createPlotPlantLayout,
-  getRicePartVisibility,
-  maturityCompactAt,
-  riceHeightScaleAt,
-} from "../scene/riceBatchMath.js";
-import {
-  ProceduralRiceFactory,
-  PROCEDURAL_RICE_MODEL_KEY,
-} from "../scene/proceduralRiceFactory.js";
+import { createPlotPlantLayout } from "../scene/riceBatchMath.js";
+import { createBlenderRiceMaterial } from "../scene/riceMaterial.js";
+import { loadRiceDetailModel } from "../scene/riceModelLoader.js";
 
 const PREVIEW_PLANT_COUNT = 96;
 const PREVIEW_PLOT_SIZE = 9;
-const STAGE_COLOR = {
-  seedling: 0xb9c75a,
-  tillering: 0x73a744,
-  jointing: 0x55943c,
-  heading: 0x4f8838,
-  filling: 0x58823a,
-  maturity: 0x71803a,
-};
-const PANICLE_COLOR = {
-  seedling: 0x69923d,
-  tillering: 0x69923d,
-  jointing: 0x69923d,
-  heading: 0x84a344,
-  filling: 0xd3b34d,
-  maturity: 0xd1a943,
-};
 
 const props = defineProps({
   plotId: { type: String, required: true },
@@ -73,6 +50,8 @@ let resizeObserver = null;
 let waterMesh = null;
 let plantBatches = [];
 let plantLayout = [];
+let currentModelKey = null;
+const windUniforms = { uTime: { value: 0 }, uWindSpeed: { value: 0.05 } };
 let animationFrame = 0;
 let lastRenderAt = 0;
 const geometries = new Set();
@@ -130,58 +109,83 @@ function createTerrain() {
   materials.add(leveeMaterial);
 }
 
-function applyPlantColor(partKey, growthStage, healthPct, target) {
-  if (partKey === "seed") {
-    return target.setHex(0xc9a55a);
+const whiteColor = new THREE.Color(1, 1, 1);
+
+function disposePlantBatches() {
+  for (const batch of plantBatches) {
+    if (batch.parent) batch.parent.remove(batch);
+    batch.dispose();
   }
-  let colorHex = STAGE_COLOR[growthStage] || STAGE_COLOR.tillering;
-  if (partKey === "panicle") {
-    colorHex = PANICLE_COLOR[growthStage] || PANICLE_COLOR.heading;
-  } else if (partKey === "grains") {
-    colorHex = growthStage === "maturity" ? 0xe0bd55 : 0xd7bd62;
+  plantBatches = [];
+}
+
+async function rebuildPlantBatch(stageKey) {
+  let model = null;
+  try {
+    model = await loadRiceDetailModel(stageKey);
+  } catch (error) {
+    console.warn("[plot-closeup] Blender 近景模型加载失败，保留上一版模型", error);
+    return;
   }
-  target.setHex(colorHex);
-  const drought = 1 - THREE.MathUtils.clamp(healthPct / 100, 0, 1);
-  if (partKey === "leaves" || partKey === "mainStem" || partKey === "tillerStems") {
-    target.lerp(dryColor, drought * 0.72);
-  }
-  return target;
+  if (!scene) return;
+  disposePlantBatches();
+  const geometry = model.geometry.clone();
+  const visible = new THREE.InstancedBufferAttribute(
+    new Float32Array(PREVIEW_PLANT_COUNT).fill(1),
+    1
+  );
+  const phase = new THREE.InstancedBufferAttribute(
+    new Float32Array(plantLayout.map((plant) => plant.phase)),
+    1
+  );
+  const swayAmp = new THREE.InstancedBufferAttribute(
+    new Float32Array(plantLayout.map((plant) => plant.swayAmp)),
+    1
+  );
+  geometry.setAttribute("aVisible", visible);
+  geometry.setAttribute("aPhase", phase);
+  geometry.setAttribute("aSwayAmp", swayAmp);
+  const material = createBlenderRiceMaterial({ windUniforms });
+  const batch = new THREE.InstancedMesh(geometry, material, PREVIEW_PLANT_COUNT);
+  batch.name = `PlotCloseup_${stageKey}`;
+  batch.userData.plotId = props.plotId;
+  batch.userData.modelKey = stageKey;
+  batch.userData.phase = phase;
+  batch.castShadow = false;
+  batch.receiveShadow = false;
+  batch.frustumCulled = false;
+  scene.add(batch);
+  plantBatches = [batch];
+  geometries.add(geometry);
+  materials.add(material);
+  currentModelKey = stageKey;
+  syncPreview();
 }
 
 function syncPreview() {
   if (!renderer || !props.params) return;
-  const stage = props.stage || props.params.growthStage || "tillering";
-  const progress = THREE.MathUtils.clamp(Number(props.progress) || 0, 0, 100);
-  const partVisibility = getRicePartVisibility(progress);
-  const maturityCompact = maturityCompactAt(progress);
-  const height = riceHeightScaleAt(progress);
   const health = Number.isFinite(props.params.healthPct) ? props.params.healthPct : 100;
   const waterLevel = THREE.MathUtils.clamp(
     (Number(props.params.waterLevelCm) || 0) / 100,
     0,
     0.12
   );
-  waterMesh.position.y = waterLevel;
-
-  for (const batch of plantBatches) {
-    const partKey = batch.userData.partKey;
-    batch.visible = partVisibility[partKey] === true;
-    for (let index = 0; index < PREVIEW_PLANT_COUNT; index += 1) {
-      const plant = plantLayout[index];
-      scratchObject.position.set(plant.x, 0.015, plant.z);
-      scratchObject.rotation.set(plant.tiltX, plant.yaw, plant.tiltZ);
-      const scaleY = plant.height * height;
-      const width = (1.02 + plant.height * 0.14) * (1 + maturityCompact * 0.08);
-      scratchObject.scale.set(width, scaleY, width);
-      scratchObject.updateMatrix();
-      batch.setMatrixAt(index, scratchObject.matrix);
-      batch.setColorAt(index, applyPlantColor(batch.userData.partKey, stage, health, scratchColor));
-    }
-    batch.instanceMatrix.needsUpdate = true;
-    if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
-    batch.userData.growth.array.fill(progress / 100);
-    batch.userData.growth.needsUpdate = true;
+  if (waterMesh) waterMesh.position.y = waterLevel;
+  const batch = plantBatches[0];
+  if (!batch) return;
+  const drought = 1 - THREE.MathUtils.clamp(health / 100, 0, 1);
+  scratchColor.copy(whiteColor).lerp(dryColor, drought * 0.65);
+  for (let index = 0; index < PREVIEW_PLANT_COUNT; index += 1) {
+    const plant = plantLayout[index];
+    scratchObject.position.set(plant.x, 0.015, plant.z);
+    scratchObject.rotation.set(plant.tiltX, plant.yaw, plant.tiltZ);
+    scratchObject.scale.set(1.9, 2.0 * plant.height, 1.9);
+    scratchObject.updateMatrix();
+    batch.setMatrixAt(index, scratchObject.matrix);
+    batch.setColorAt(index, scratchColor);
   }
+  batch.instanceMatrix.needsUpdate = true;
+  if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
   renderOnce();
 }
 
@@ -240,7 +244,7 @@ function onResize() {
   renderOnce();
 }
 
-onMounted(() => {
+onMounted(async () => {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x10201e);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x66745c, 1.8));
@@ -248,71 +252,25 @@ onMounted(() => {
   sun.position.set(4, 9, 5);
   scene.add(sun);
 
-  const factory = new ProceduralRiceFactory();
-  const prototype = factory.createPlant(PROCEDURAL_RICE_MODEL_KEY);
-  const prototypeMeshes = [];
-  prototype.traverse((object) => {
-    if (object.isMesh && object.userData.batchPartKey) prototypeMeshes.push(object);
-  });
-
   plantLayout = createPlotPlantLayout(
     props.plotId,
     PREVIEW_PLANT_COUNT,
     PREVIEW_PLOT_SIZE,
     PREVIEW_PLOT_SIZE
   );
-  for (const mesh of prototypeMeshes) {
-    const growth = new THREE.InstancedBufferAttribute(
-      new Float32Array(PREVIEW_PLANT_COUNT),
-      1
-    );
-    growth.setUsage(THREE.DynamicDrawUsage);
-    const visible = new THREE.InstancedBufferAttribute(
-      new Float32Array(PREVIEW_PLANT_COUNT).fill(1),
-      1
-    );
-    const phase = new THREE.InstancedBufferAttribute(
-      new Float32Array(plantLayout.map((plant) => plant.phase)),
-      1
-    );
-    const swayAmp = new THREE.InstancedBufferAttribute(
-      new Float32Array(PREVIEW_PLANT_COUNT),
-      1
-    );
-    mesh.geometry.setAttribute("aGrowth", growth);
-    mesh.geometry.setAttribute("aVisible", visible);
-    mesh.geometry.setAttribute("aPhase", phase);
-    mesh.geometry.setAttribute("aSwayAmp", swayAmp);
-    const batch = new THREE.InstancedMesh(
-      mesh.geometry,
-      mesh.material,
-      PREVIEW_PLANT_COUNT
-    );
-    batch.name = `PlotCloseup_${mesh.userData.batchPartKey}`;
-    batch.userData.partKey = mesh.userData.batchPartKey;
-    batch.userData.plotId = props.plotId;
-    batch.userData.growth = growth;
-    batch.userData.phase = phase;
-    batch.castShadow = false;
-    batch.receiveShadow = false;
-    batch.frustumCulled = false;
-    scene.add(batch);
-    plantBatches.push(batch);
-    geometries.add(mesh.geometry);
-    materials.add(mesh.material);
-  }
+  await rebuildPlantBatch(props.stage || "tillering");
   createTerrain();
 
   camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
-  camera.position.set(9.2, 9.6, 11.4);
+  camera.position.set(4.2, 4.6, 5.2);
 
   // 近景工作台需要持续渲染，保证拖拽阻尼与自动旋转足够顺滑
   renderer = new THREE.WebGLRenderer({
-    antialias: false,
+    antialias: true,
     alpha: false,
     powerPreference: "high-performance",
   });
-  renderer.setPixelRatio(1);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = false;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -320,13 +278,13 @@ onMounted(() => {
   container.value.appendChild(renderer.domElement);
 
   controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, 0.78, 0);
+  controls.target.set(0, 0.9, 0);
   controls.enableDamping = true;
   controls.dampingFactor = 0.075;
   controls.enablePan = false;
   controls.rotateSpeed = 0.72;
   controls.zoomSpeed = 0.9;
-  controls.minDistance = 5.8;
+  controls.minDistance = 2.4;
   controls.maxDistance = 21;
   controls.minPolarAngle = 0.24;
   controls.maxPolarAngle = 1.43;
@@ -351,7 +309,7 @@ watch(
     props.params.healthPct,
     props.params.waterLevelCm,
   ],
-  () => {
+  async () => {
     if (plantBatches.length && props.plotId !== plantBatches[0].userData.plotId) {
       plantLayout = createPlotPlantLayout(
         props.plotId,
@@ -359,11 +317,12 @@ watch(
         PREVIEW_PLOT_SIZE,
         PREVIEW_PLOT_SIZE
       );
-      plantBatches.forEach((batch) => {
-        batch.userData.plotId = props.plotId;
-        batch.userData.phase.array.set(plantLayout.map((plant) => plant.phase));
-        batch.userData.phase.needsUpdate = true;
-      });
+      await rebuildPlantBatch(props.stage || "tillering");
+      return;
+    }
+    if (props.stage !== currentModelKey) {
+      await rebuildPlantBatch(props.stage || "tillering");
+      return;
     }
     syncPreview();
   }

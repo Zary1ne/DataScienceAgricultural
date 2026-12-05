@@ -61,3 +61,6 @@ project_backups/
 # 散件：旧版独立推理脚本 + 未被代码引用的 3D 源素材（不影响项目运行）
 rice_model/
 rice_3Dmodel/
+
+# Blender 源素材与渲染预览图（体积约 1GB，仅本地保留；运行时 .glb 模型在 frontend/public/models/）
+assets/

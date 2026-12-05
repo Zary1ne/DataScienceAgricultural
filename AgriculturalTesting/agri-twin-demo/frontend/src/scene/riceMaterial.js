@@ -38,8 +38,7 @@ transformed.xz *= mix(0.72, 1.0, grainPlump);`;
   return "";
 }
 
-export function createRicePartMaterial(partKey, options = {}) {
-  const windUniforms = options.windUniforms || NO_WIND;
+export function createRicePartMaterial(partKey, options = {}) {  const windUniforms = options.windUniforms || NO_WIND;
   const material = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,
@@ -78,5 +77,88 @@ transformed.z += cos(riceSwayPhase * 0.73) * riceSway * 0.36 * max(transformed.y
     );
   };
   material.customProgramCacheKey = () => `rice-growth-${partKey}-v3`;
+  return material;
+}
+
+/**
+ * Blender GLB 稻株材质：模型按生育期/胁迫分档，不再做生长形变，
+ * 只保留实例可见性、风摆、顶点色与实例色（健康/枯黄染色）。
+ */
+export function createBlenderRiceMaterial(options = {}) {
+  const windUniforms = options.windUniforms || NO_WIND;
+  const material = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.uniforms.uWindSpeed = windUniforms.uWindSpeed;
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <common>",
+      `#include <common>
+attribute float aVisible;
+attribute float aPhase;
+attribute float aSwayAmp;
+attribute float aSwayWeight;
+uniform float uTime;
+uniform float uWindSpeed;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+if (aVisible < 0.5) {
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  return;
+}
+float riceSwayPhase = uTime * (1.4 + aSwayAmp) + aPhase;
+float riceSway = sin(riceSwayPhase) * uWindSpeed * aSwayAmp * aSwayWeight * 0.045;
+transformed.x += riceSway * max(transformed.y, 0.0);
+transformed.z += cos(riceSwayPhase * 0.73) * riceSway * 0.36 * max(transformed.y, 0.0);`
+    );
+  };
+  material.customProgramCacheKey = () => "rice-blender-v1";
+  return material;
+}
+
+/**
+ * 稻穗贴图 billboard 材质：alphaTest 裁切、双面、风摆与实例可见性。
+ */
+export function createBlenderRiceCardMaterial(options = {}) {
+  const windUniforms = options.windUniforms || NO_WIND;
+  const material = new THREE.MeshLambertMaterial({
+    map: options.map || null,
+    alphaTest: 0.1,
+    transparent: false,
+    depthWrite: true,
+    side: THREE.DoubleSide,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniforms.uTime;
+    shader.uniforms.uWindSpeed = windUniforms.uWindSpeed;
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <common>",
+      `#include <common>
+attribute float aVisible;
+attribute float aPhase;
+attribute float aSwayAmp;
+attribute float aSwayWeight;
+uniform float uTime;
+uniform float uWindSpeed;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+if (aVisible < 0.5) {
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  return;
+}
+float cardPhase = uTime * (1.4 + aSwayAmp) + aPhase;
+float cardSway = sin(cardPhase) * uWindSpeed * aSwayAmp * aSwayWeight * 0.045;
+transformed.x += cardSway * max(transformed.y, 0.0);
+transformed.z += cos(cardPhase * 0.73) * cardSway * 0.36 * max(transformed.y, 0.0);`
+    );
+  };
+  material.customProgramCacheKey = () => "rice-card-v1";
   return material;
 }

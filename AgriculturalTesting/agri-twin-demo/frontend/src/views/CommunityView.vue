@@ -46,57 +46,59 @@
       />
     </div>
 
-    <transition name="fade">
-      <div v-if="modalOpen" class="modal-mask" @click.self="closeModal">
-        <div class="modal card">
-          <h3 class="card-title">{{ editingId ? "编辑帖子" : "发布案例" }}</h3>
-          <label class="field">
-            <span class="field-label">标题</span>
-            <input v-model="form.title" placeholder="请输入标题" />
-          </label>
-          <label class="field">
-            <span class="field-label">内容</span>
-            <textarea v-model="form.content" rows="5" placeholder="分享你的种植经验……"></textarea>
-          </label>
-          <label class="field">
-            <span class="field-label">标签（用逗号分隔）</span>
-            <input v-model="form.tags" placeholder="水稻, 病害防治" />
-          </label>
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="modalOpen" class="modal-mask" @click.self="closeModal">
+          <div class="modal card">
+            <h3 class="card-title">{{ editingId ? "编辑帖子" : "发布案例" }}</h3>
+            <label class="field">
+              <span class="field-label">标题</span>
+              <input v-model="form.title" placeholder="请输入标题" />
+            </label>
+            <label class="field">
+              <span class="field-label">内容</span>
+              <textarea v-model="form.content" rows="5" placeholder="分享你的种植经验……"></textarea>
+            </label>
+            <label class="field">
+              <span class="field-label">标签（用逗号分隔）</span>
+              <input v-model="form.tags" placeholder="水稻, 病害防治" />
+            </label>
 
-          <template v-if="!editingId">
-            <label class="field">
-              <span class="field-label">README 文件（可选，.md / .txt）</span>
-              <input ref="readmeInput" type="file" accept=".md,.markdown,.txt" @change="onReadmeChange" />
-            </label>
-            <div v-if="readmeFile" class="file-picked">
-              已选择 README：{{ readmeFile.name }}
-              <button class="link-btn" @click="clearReadme">移除</button>
-            </div>
-            <label class="field">
-              <span class="field-label">附件（可选，最多 10 个，单个不超过 5MB）</span>
-              <input ref="filesInput" type="file" multiple @change="onFilesChange" />
-            </label>
-            <div v-if="attachments.length" class="file-picked">
-              <div v-for="(f, i) in attachments" :key="i" class="file-line">
-                {{ f.name }}
-                <button class="link-btn" @click="removeAttachment(i)">移除</button>
+            <template v-if="!editingId">
+              <label class="field">
+                <span class="field-label">README 文件（可选，.md / .txt）</span>
+                <input ref="readmeInput" type="file" accept=".md,.markdown,.txt" @change="onReadmeChange" />
+              </label>
+              <div v-if="readmeFile" class="file-picked">
+                已选择 README：{{ readmeFile.name }}
+                <button class="link-btn" @click="clearReadme">移除</button>
               </div>
-            </div>
-            <p class="form-hint">
-              不传 README 时，系统会根据标题、正文、标签和附件自动生成一份 README。
-            </p>
-          </template>
+              <label class="field">
+                <span class="field-label">附件（可选，最多 10 个，单个不超过 5MB）</span>
+                <input ref="filesInput" type="file" multiple @change="onFilesChange" />
+              </label>
+              <div v-if="attachments.length" class="file-picked">
+                <div v-for="(f, i) in attachments" :key="i" class="file-line">
+                  {{ f.name }}
+                  <button class="link-btn" @click="removeAttachment(i)">移除</button>
+                </div>
+              </div>
+              <p class="form-hint">
+                不传 README 时，系统会根据标题、正文、标签和附件自动生成一份 README。
+              </p>
+            </template>
 
-          <div v-if="formError" class="login-error">{{ formError }}</div>
-          <div class="modal-actions">
-            <button class="pill-btn pill-btn-ghost" @click="closeModal">取消</button>
-            <button class="pill-btn" :disabled="submitting" @click="submitPost">
-              {{ submitting ? "提交中…" : editingId ? "保存修改" : "发布" }}
-            </button>
+            <div v-if="formError" class="login-error">{{ formError }}</div>
+            <div class="modal-actions">
+              <button class="pill-btn pill-btn-ghost" @click="closeModal">取消</button>
+              <button class="pill-btn" :disabled="submitting" @click="submitPost">
+                {{ submitting ? "提交中…" : editingId ? "保存修改" : "发布" }}
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </transition>
+      </transition>
+    </Teleport>
   </div>
 </template>
 

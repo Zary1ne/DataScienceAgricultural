@@ -22,11 +22,13 @@ const props = defineProps({
   previewMode: { type: Boolean, default: false },
   soilProfileMode: { type: Boolean, default: false },
   soilProfileKey: { type: String, default: "plain" },
+  placementActive: { type: Boolean, default: false },
+  globalPlacementActive: { type: Boolean, default: false },
   /** P3: 收割进度 0~1 —— 驱动水稻变矮、变灰成为稻茬 */
   harvestAmount: { type: Number, default: 0 },
 });
 
-const emit = defineEmits(["select", "component-select", "soil-select", "ground-click", "view-change"]);
+const emit = defineEmits(["select", "component-select", "soil-select", "soil-layers-change", "ground-click", "view-change"]);
 
 const container = ref(null);
 const label = reactive({ visible: false, x: 0, y: 0, name: "", status: "" });
@@ -365,9 +367,17 @@ function setupRings() {
   ringGeo.rotateX(-Math.PI / 2);
   selectionRing = new THREE.Mesh(
     ringGeo,
-    new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
+    new THREE.MeshBasicMaterial({
+      color: 0x00e5ff,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      depthTest: false,
+    })
   );
   selectionRing.position.y = 0.04;
+  selectionRing.renderOrder = 20;
   scene.add(selectionRing);
 
   const hoverGeo = new THREE.RingGeometry(0.82, 0.9, 40);
@@ -538,12 +548,12 @@ function applyWeather() {
   windStreaks.visible = isWindy;
   cloudGroup.visible = isCloudy || isRain || isWindy;
   sunGroup.visible = isSunny;
-  cloudMaterial.opacity = isRain ? 0.97 : isCloudy ? 0.78 : 0.46;
-  cloudMaterial.color.setHex(isRain ? 0x586776 : isCloudy ? 0x7d8c99 : 0xa6b8c5);
+  cloudMaterial.opacity = isRain ? 0.97 : isCloudy ? 0.5 : 0.42;
+  cloudMaterial.color.setHex(isRain ? 0x586776 : isCloudy ? 0xd1dadd : 0xc5d3d8);
 
-  if (sunLight) sunLight.intensity = isSunny ? 1.65 : isRain ? 0.52 : isCloudy ? 0.76 : 0.96;
-  if (ambientLight) ambientLight.intensity = isSunny ? 0.88 : isRain ? 0.46 : isCloudy ? 0.62 : 0.7;
-  if (hemisphereLight) hemisphereLight.intensity = isSunny ? 0.8 : isRain ? 0.4 : isCloudy ? 0.58 : 0.66;
+  if (sunLight) sunLight.intensity = isSunny ? 2.15 : isRain ? 0.58 : isCloudy ? 1.75 : 1.2;
+  if (ambientLight) ambientLight.intensity = isSunny ? 0.98 : isRain ? 0.5 : isCloudy ? 0.8 : 0.68;
+  if (hemisphereLight) hemisphereLight.intensity = isSunny ? 1.05 : isRain ? 0.52 : isCloudy ? 0.88 : 0.72;
 
   scene.background.setHex(isRain ? 0x172431 : isCloudy ? 0x273440 : isWindy ? 0x263645 : 0x344c61);
   scene.fog.color.setHex(isRain ? 0x172431 : isCloudy ? 0x202c36 : isWindy ? 0x1b2b38 : 0x0a0e17);
@@ -647,27 +657,63 @@ function pickAt(clientX, clientY) {
     if (object) return { kind: "component", id: object.userData.componentId };
   }
 
-  const hits = raycaster.intersectObjects(farm.pickables, false);
-  for (const hit of hits) {
-    const id = hit.object.userData.objectId;
-    if (id) return { kind: "plot", id, point: hit.point.clone() };
+  const infrastructureHits = raycaster.intersectObjects(farm.infrastructurePickables || [], true);
+  for (const hit of infrastructureHits) {
+    let object = hit.object;
+    while (object && !object.userData.infrastructureId && !object.userData.infrastructureInstanceIds) {
+      object = object.parent;
+    }
+    if (!object) continue;
+    const id = object.userData.infrastructureId ||
+      object.userData.infrastructureInstanceIds?.[hit.instanceId];
+    if (id) return { kind: "infrastructure", id };
   }
+
+  const plotHit = raycaster.intersectObjects(farm.pickables, false)
+    .find((hit) => hit.object.userData.objectId);
 
   // P7: 大田外围底板 —— 给全局设备提供落点
-  if (farm.soilPickables?.length) {
-    const soilHits = raycaster.intersectObjects(farm.soilPickables, false);
-    if (soilHits.length) {
-      return {
-        kind: "soil",
-        id: soilHits[0].object.userData.soilLayer?.key || "soil-layer",
-        layer: soilHits[0].object.userData.soilLayer,
-        point: soilHits[0].point.clone(),
-      };
-    }
+  const soilHits = farm.soilPickables?.length
+    ? raycaster.intersectObjects(farm.soilPickables, false)
+    : [];
+  let soilHit = null;
+  let soilLayer = null;
+  let soilPlotId = null;
+  for (const hit of soilHits) {
+    const instance = Number.isInteger(hit.instanceId) && hit.object.userData.soilInstanceLookup
+      ? hit.object.userData.soilInstanceLookup[hit.instanceId]
+      : null;
+    const layer = instance?.layer || hit.object.userData.soilLayer;
+    if (!layer) continue;
+    soilHit = hit;
+    soilLayer = layer;
+    soilPlotId = instance?.plotId || hit.object.userData.plotId || layer.plotId || null;
+    break;
+  }
+  if (soilHit && (!plotHit || soilHit.distance <= plotHit.distance)) {
+    return {
+      kind: "soil",
+      id: `soil-${soilPlotId || "plot"}-${soilLayer.key}`,
+      plotId: soilPlotId,
+      layer: soilLayer,
+      point: soilHit.point.clone(),
+    };
+  }
+  if (plotHit) {
+    return {
+      kind: "plot",
+      id: plotHit.object.userData.objectId,
+      point: plotHit.point.clone(),
+    };
   }
 
-  if (farm.groundMesh) {
-    const groundHits = raycaster.intersectObject(farm.groundMesh, false);
+  const groundObjects = farm.groundPickables?.length
+    ? farm.groundPickables
+    : farm.groundMesh
+      ? [farm.groundMesh]
+      : [];
+  if (groundObjects.length) {
+    const groundHits = raycaster.intersectObjects(groundObjects, false);
     if (groundHits.length) {
       return { kind: "ground", point: groundHits[0].point.clone() };
     }
@@ -695,15 +741,32 @@ function moveDraggedComponent(clientX, clientY) {
   const isGlobal = component.plotId === GLOBAL_PLOT_ID;
 
   if (isGlobal) {
-    const point = pointOnHorizontalPlane(clientX, clientY, -0.6);
+    const currentY = farm.getGroundYAt?.(
+      component.placement?.x ?? 40,
+      component.placement?.z ?? -18,
+    ) ?? farm.getPrimaryGroundY?.() ?? -0.6;
+    const point = pointOnHorizontalPlane(clientX, clientY, currentY);
     if (!point) return;
+    const rawX = THREE.MathUtils.clamp(point.x, -42, 122);
+    const rawZ = THREE.MathUtils.clamp(point.z, -42, 42);
+    const constrained = farm.constrainGlobalPlacement?.(
+      component.type,
+      rawX,
+      rawZ,
+    ) || { x: rawX, z: rawZ };
     const placement = {
-      x: THREE.MathUtils.clamp(point.x, -42, 122),
-      z: THREE.MathUtils.clamp(point.z, -42, 42),
-      rotationY: component.placement?.rotationY ?? 0,
+      x: constrained.x,
+      z: constrained.z,
+      rotationY: farm.getGlobalDeviceRotation?.(
+        component.type,
+        constrained.x,
+        constrained.z,
+        component.placement?.rotationY ?? 0,
+      ) ?? component.placement?.rotationY ?? 0,
     };
     componentManagerUpdatePlacement(component.id, placement);
-    entry.group.position.set(placement.x, -0.6, placement.z);
+    const groundY = farm.getGroundYAt?.(placement.x, placement.z) ?? currentY;
+    entry.group.position.set(placement.x, groundY, placement.z);
     entry.group.rotation.y = placement.rotationY;
     entry.group.updateMatrixWorld(true);
     return;
@@ -759,9 +822,10 @@ function onPointerDown(e) {
     }
   }
   cameraTransition = null;
-  // 左键平移，右键或 Alt+左键旋转，贴近地图/看片操作。
-    panning = e.button === 1 || e.button === 2 || e.altKey || (!props.soilProfileMode && e.button === 0);
-  if (panning) e.preventDefault();
+  // 左键按照片查看方式平移；Alt+左键保持轨道旋转。中键、右键继续平移。
+  const rotatingWithAlt = e.button === 0 && e.altKey;
+  panning = e.button === 1 || e.button === 2 || (e.button === 0 && !e.altKey);
+  if (panning || rotatingWithAlt) e.preventDefault();
   canvasDown = true;
   dragging = true;
   autoRotate = false;
@@ -840,11 +904,18 @@ function onPointerMove(e) {
   }
   const picked = pickAt(e.clientX, e.clientY);
   hoveredId = picked?.kind === "plot" ? picked.id : null;
+  const hoveredComponent = picked?.kind === "component"
+    ? farm?.componentRegistry.get(picked.id)?.component
+    : null;
   if (renderer) {
     renderer.domElement.style.cursor =
-      picked?.kind === "plot" || picked?.kind === "component" || picked?.kind === "soil"
-        ? "pointer"
-        : "grab";
+      hoveredComponent?.plotId === GLOBAL_PLOT_ID
+        ? "move"
+        : picked?.kind === "plot" && props.placementActive
+        ? "crosshair"
+        : picked?.kind === "plot" || picked?.kind === "component" || picked?.kind === "soil" || picked?.kind === "infrastructure"
+          ? "pointer"
+          : "grab";
   }
 }
 
@@ -887,6 +958,10 @@ function onPointerUp(e) {
       const entry = farm.componentRegistry.get(picked.id);
       const component = entry?.component || null;
       emit("component-select", component);
+    } else if (picked?.kind === "infrastructure") {
+      hoveredId = null;
+      setSelected(null, { focusCamera: false });
+      emit("select", farm.getInfrastructureMeta?.(picked.id) || null);
     } else if (picked?.kind === "ground") {
       // P7: 命中大田外围底板 —— 交给上层判断是否处于放置模式
       hoveredId = null;
@@ -894,14 +969,30 @@ function onPointerUp(e) {
       emit("select", null);
       emit("ground-click", { point: picked.point });
     } else if (picked?.kind === "soil") {
+      if (props.globalPlacementActive) {
+        hoveredId = null;
+        setSelected(null, { focusCamera: false });
+        emit("select", null);
+        emit("ground-click", { point: picked.point });
+        return;
+      }
       hoveredId = null;
-      setSelected(null, { focusCamera: false });
-      emit("select", null);
+      if (picked.plotId && farm.registry.has(picked.plotId)) {
+        setSelected(picked.plotId, { focusCamera: false });
+      } else {
+        setSelected(null, { focusCamera: false });
+      }
+      if (farm.expandSelectedSoilLayers?.()) emit("soil-layers-change", true);
       emit("soil-select", picked.layer || null);
     } else {
       const id = picked?.id || null;
-      setSelected(id);
       const entry = id ? farm.registry.get(id) : null;
+      if (props.placementActive && entry) {
+        farm.clearSoilPlotSelection?.();
+        label.visible = false;
+      } else {
+        setSelected(id);
+      }
       const meta = entry?.meta || null;
       const localPoint = picked?.point && entry?.group
         ? entry.group.worldToLocal(picked.point.clone())
@@ -979,6 +1070,7 @@ function setSelected(id, { focusCamera = true } = {}) {
   selectedId = id;
   if (!id || !farm) {
     label.visible = false;
+    farm?.clearSoilPlotSelection?.();
     if (previousId && focusCamera) {
       const center = sceneCenter();
       center.y = sceneFocusY();
@@ -1000,10 +1092,16 @@ function setSelected(id, { focusCamera = true } = {}) {
   label.name = entry.meta?.name || id;
   label.status = entry.meta?.status || "normal";
   label.visible = true;
+  farm.selectSoilPlot?.(id);
   if (focusCamera) {
-    const focusRadius = Math.max(6, Math.min(entry.meta?.widthM ?? 10, entry.meta?.depthM ?? 10) * 0.85);
+    const soilTargetPose = farm.getSoilInspectionTargetPose?.();
+    const focusRadius = soilTargetPose
+      ? Math.max(18, Math.max(soilTargetPose.widthM, soilTargetPose.depthM) * 1.7)
+      : Math.max(14, Math.min(entry.meta?.widthM ?? 10, entry.meta?.depthM ?? 10) * 1.9);
     transitionCameraTo(
-      new THREE.Vector3(worldPosition.x, worldPosition.y + 0.5, worldPosition.z),
+      soilTargetPose
+        ? new THREE.Vector3(soilTargetPose.x, soilTargetPose.y, soilTargetPose.z)
+        : new THREE.Vector3(worldPosition.x, worldPosition.y + 0.5, worldPosition.z),
       focusRadius,
       theta,
       phi
@@ -1255,6 +1353,30 @@ defineExpose({
   selectObject: setSelected,
   syncComponents: () => farm?.syncComponents(),
   dispatchNow: () => farm?.dispatchNow(),
+  getPlotWaterSupply: (plotId) => farm?.getPlotWaterSupply?.(plotId) || null,
+  getInfrastructureMeta: (infrastructureId) => farm?.getInfrastructureMeta?.(infrastructureId) || null,
+  getWaterNetworkState: () => farm?.getWaterNetworkState?.() || null,
+  setPlotGate: (plotId, gate, mode) => farm?.setPlotGate?.(plotId, gate, mode) || false,
+  setGlobalWaterGate: (gate, open) => farm?.setGlobalWaterGate?.(gate, open) || false,
+  isGlobalPlacementAllowed: (type, x, z) => farm?.isGlobalPlacementAllowed?.(type, x, z) || false,
+  getGlobalDeviceRotation: (type, x, z, fallback = 0) =>
+    farm?.getGlobalDeviceRotation?.(type, x, z, fallback) ?? fallback,
+  selectSoilPlot: (plotId) => farm?.selectSoilPlot?.(plotId) || false,
+  clearSoilPlotSelection: () => farm?.clearSoilPlotSelection?.(),
+  adjustSoilInspectionScale: (factor) => farm?.adjustSelectedSoilScale?.(factor) || false,
+  resetSoilInspectionScale: () => farm?.resetSelectedSoilScale?.() || false,
+  clearSelectionView: () => setSelected(null, { focusCamera: false }),
+  expandSoilInspectionLayers: () => {
+    const expanded = farm?.expandSelectedSoilLayers?.() || false;
+    if (expanded) emit("soil-layers-change", true);
+    return expanded;
+  },
+  collapseSoilInspectionLayers: () => {
+    const collapsed = farm?.collapseSelectedSoilLayers?.() || false;
+    if (collapsed) emit("soil-layers-change", false);
+    return collapsed;
+  },
+  isSoilInspectionExpanded: () => Boolean(farm?.isSelectedSoilExpanded?.()),
   enterInspectionView,
   exitInspectionView,
   highlightPlots,
@@ -1361,12 +1483,12 @@ onMounted(() => {
   renderer.domElement.style.display = "block";
   el.appendChild(renderer.domElement);
 
-  hemisphereLight = new THREE.HemisphereLight(0x8fd9ff, 0x1c2a26, 0.65);
+  hemisphereLight = new THREE.HemisphereLight(0xcbeaff, 0x687257, 0.8);
   scene.add(hemisphereLight);
-  ambientLight = new THREE.AmbientLight(0x22304a, 0.9);
+  ambientLight = new THREE.AmbientLight(0xd8e4e8, 0.82);
   scene.add(ambientLight);
 
-  sunLight = new THREE.DirectionalLight(0xfff3d6, 1.6);
+  sunLight = new THREE.DirectionalLight(0xfff5dc, 1.9);
   sunLight.position.set(24, 34, 16);
   // P4: 关阴影投射
   sunLight.castShadow = false;
@@ -1466,18 +1588,31 @@ onMounted(() => {
       const selectedEntry = selectedId && farm.registry.get(selectedId);
       if (selectedEntry) {
         const pulse = 1 + Math.sin(t * 2.4) * 0.035;
-        selectionRing.scale.set(
-          (selectedEntry.meta?.widthM ?? 10) / 2 * pulse,
-          1,
-          (selectedEntry.meta?.depthM ?? 10) / 2 * pulse
-        );
-        const worldPosition = selectedEntry.group.getWorldPosition(new THREE.Vector3());
-        selectionRing.position.set(
-          worldPosition.x,
-          worldPosition.y + selectedEntry.top + 0.03,
-          worldPosition.z
-        );
+        const soilPose = farm.getSoilInspectionPose?.();
+        if (soilPose) {
+          selectionRing.visible = false;
+          selectionRing.scale.set(
+            soilPose.widthM / 2 * pulse,
+            1,
+            soilPose.depthM / 2 * pulse,
+          );
+          selectionRing.position.set(soilPose.x, soilPose.y, soilPose.z);
+        } else {
+          selectionRing.visible = true;
+          selectionRing.scale.set(
+            (selectedEntry.meta?.widthM ?? 10) / 2 * pulse,
+            1,
+            (selectedEntry.meta?.depthM ?? 10) / 2 * pulse
+          );
+          const worldPosition = selectedEntry.group.getWorldPosition(new THREE.Vector3());
+          selectionRing.position.set(
+            worldPosition.x,
+            worldPosition.y + selectedEntry.top + 0.03,
+            worldPosition.z
+          );
+        }
       } else {
+        selectionRing.visible = true;
         selectionRing.scale.set(1, 1, 1);
       }
     }
@@ -1504,8 +1639,13 @@ onMounted(() => {
     if (label.visible && selectedId && farm) {
       const entry = farm.registry.get(selectedId);
       if (entry) {
-        const worldPosition = entry.group.getWorldPosition(new THREE.Vector3());
-        tmp.set(worldPosition.x, worldPosition.y + entry.top + 0.9, worldPosition.z);
+        const soilPose = farm.getSoilInspectionPose?.();
+        if (soilPose) {
+          tmp.set(soilPose.x, soilPose.y + 0.9, soilPose.z);
+        } else {
+          const worldPosition = entry.group.getWorldPosition(new THREE.Vector3());
+          tmp.set(worldPosition.x, worldPosition.y + entry.top + 0.9, worldPosition.z);
+        }
         tmp.project(camera);
         const rect = renderer.domElement.getBoundingClientRect();
         label.x = (tmp.x * 0.5 + 0.5) * rect.width;

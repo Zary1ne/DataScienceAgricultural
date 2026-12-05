@@ -23,5 +23,14 @@ test('detail profile is clamped for any plot count', () => {
   const huge = getRiceDetailProfile(100);
   assert.ok(tiny.nearCount <= PLANTS_PER_PLOT);
   assert.ok(tiny.farCount <= PLANTS_PER_PLOT);
-  assert.equal(huge.detailFactor, 1);
+  assert.equal(huge.detailFactor, 0.64);
+});
+
+test('large fields trade distant rice density for frame rate', () => {
+  const standard = getRiceDetailProfile(25);
+  const maximum = getRiceDetailProfile(50);
+  assert.ok(maximum.detailFactor < standard.detailFactor);
+  assert.ok(maximum.nearCount < standard.nearCount);
+  assert.ok(maximum.midCount < standard.midCount);
+  assert.ok(maximum.farCount < standard.farCount);
 });

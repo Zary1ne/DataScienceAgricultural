@@ -144,6 +144,21 @@ test("regionFromLayout keeps the original boundary and scaled block metadata", (
   assert.equal(merged.plantCountTarget, 600);
 });
 
+test("saved layouts inherit the current region bund dimensions", () => {
+  const base = makeRegion(3, 3);
+  base.leveeWidthM = 1;
+  const layout = {
+    ...createLayoutFromRegion(makeRegion(3, 3)),
+    cellWidthM: 7.1,
+    cellDepthM: 7.1,
+    leveeWidthM: 0.4,
+  };
+  const normalized = normalizeLayoutForRegion(base, layout);
+  assert.equal(normalized.cellWidthM, 10);
+  assert.equal(normalized.cellDepthM, 10);
+  assert.equal(normalized.leveeWidthM, 1);
+});
+
 test("normalization rejects overlapping or out-of-bound partitions", () => {
   const base = makeRegion(3, 3);
   const layout = createLayoutFromRegion(base);

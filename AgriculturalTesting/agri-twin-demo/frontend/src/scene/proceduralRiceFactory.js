@@ -100,9 +100,9 @@ function createGeometry(builder) {
   return geometry;
 }
 
-function createSeedGeometry() {
+function createSeedGeometry(detail = 1) {
   const builder = createBuilder();
-  const sides = 6;
+  const sides = detail >= 1 ? 6 : 5;
   const rings = [
     { y: 0.08, radius: 0.032, shade: 0.72 },
     { y: 0.17, radius: 0.085, shade: 0.98 },
@@ -155,9 +155,10 @@ function createMainStemGeometry() {
   return createGeometry(builder);
 }
 
-function createTillerGeometry() {
+function createTillerGeometry(detail = 1) {
   const builder = createBuilder();
-  const tillerCount = 8;
+  const tillerCount = detail >= 1 ? 8 : 6;
+  const pointCount = detail >= 1 ? 5 : 4;
   for (let tiller = 0; tiller < tillerCount; tiller += 1) {
     const angle = (tiller / tillerCount) * Math.PI * 2 + Math.PI / 8;
     const height = 0.82 + (tiller % 3) * 0.11;
@@ -165,8 +166,8 @@ function createTillerGeometry() {
     const phase = 0.215 + tiller * 0.018;
     addRibbonPath(
       builder,
-      Array.from({ length: 5 }, (_, index) => {
-        const t = index / 4;
+      Array.from({ length: pointCount }, (_, index) => {
+        const t = index / (pointCount - 1);
         return stemPoint(angle, lean * (0.08 + t * t), height * t, t);
       }),
       0.014,
@@ -183,9 +184,12 @@ function leafPoint(angle, startY, length, reach, t) {
   return [Math.cos(angle) * radial, startY + lift, Math.sin(angle) * radial, t];
 }
 
-function createLeafGeometry() {
+function createLeafGeometry(detail = 1) {
   const builder = createBuilder();
-  const leafPhases = [0.072, 0.09, 0.112, 0.138, 0.17, 0.225, 0.285, 0.355, 0.445, 0.545];
+  const pointCount = detail >= 1 ? 7 : 5;
+  const leafPhases = detail >= 1
+    ? [0.072, 0.09, 0.112, 0.138, 0.17, 0.225, 0.285, 0.355, 0.445, 0.545]
+    : [0.072, 0.112, 0.17, 0.225, 0.285, 0.445, 0.545];
   for (let leaf = 0; leaf < leafPhases.length; leaf += 1) {
     const angle = (leaf / leafPhases.length) * Math.PI * 2 + 0.18;
     const phase = leafPhases[leaf];
@@ -195,8 +199,8 @@ function createLeafGeometry() {
     const startY = 0.055 + Math.min(0.2, leaf * 0.017);
     addRibbonPath(
       builder,
-      Array.from({ length: 7 }, (_, index) =>
-        leafPoint(angle, startY, length, reach, index / 6)
+      Array.from({ length: pointCount }, (_, index) =>
+        leafPoint(angle, startY, length, reach, index / (pointCount - 1))
       ),
       0.052,
       1,
@@ -210,9 +214,10 @@ function panicleHeadPoint(angle, radius, y, tip) {
   return [Math.cos(angle) * radius, y, Math.sin(angle) * radius, tip];
 }
 
-function createPanicleGeometry() {
+function createPanicleGeometry(detail = 1) {
   const builder = createBuilder();
-  const headCount = 5;
+  const headCount = detail >= 1 ? 5 : 4;
+  const branchCount = detail >= 1 ? 5 : 3;
   for (let head = 0; head < headCount; head += 1) {
     const angle = (head / headCount) * Math.PI * 2 + 0.25;
     const centerRadius = 0.11 + (head % 2) * 0.035;
@@ -225,8 +230,8 @@ function createPanicleGeometry() {
     ];
     addRibbonPath(builder, axis, 0.009, 0.9, 0.57);
 
-    for (let branch = 0; branch < 5; branch += 1) {
-      const t = (branch + 0.5) / 5;
+    for (let branch = 0; branch < branchCount; branch += 1) {
+      const t = (branch + 0.5) / branchCount;
       const source = axis[Math.min(axis.length - 1, 1 + Math.floor(t * 2))];
       const side = branch % 2 === 0 ? 1 : -1;
       const branchAngle = angle + side * (0.9 + (branch % 3) * 0.16);
@@ -263,10 +268,10 @@ function addGrain(builder, center, radius, angle) {
   addTriangle(builder, bottom, right, left, 0.85, 0.78);
 }
 
-function createGrainGeometry() {
+function createGrainGeometry(detail = 1) {
   const builder = createBuilder();
-  const headCount = 5;
-  const grainsPerHead = 8;
+  const headCount = detail >= 1 ? 5 : 4;
+  const grainsPerHead = detail >= 1 ? 8 : 6;
   for (let head = 0; head < headCount; head += 1) {
     const headAngle = (head / headCount) * Math.PI * 2 + 0.25;
     const centerRadius = 0.11 + (head % 2) * 0.035;
@@ -287,20 +292,21 @@ function createGrainGeometry() {
   return createGeometry(builder);
 }
 
-export function createProceduralRicePlant(modelKey = PROCEDURAL_RICE_MODEL_KEY) {
+export function createProceduralRicePlant(modelKey = PROCEDURAL_RICE_MODEL_KEY, options = {}) {
   if (modelKey !== PROCEDURAL_RICE_MODEL_KEY) {
     throw new Error(`Unknown rice plant model key: ${modelKey}`);
   }
 
+  const detail = options.detail === 'low' ? 0 : 1;
   const group = new THREE.Group();
   group.name = "ProceduralRicePlant";
   const parts = [
-    ["seed", createSeedGeometry()],
+    ["seed", createSeedGeometry(detail)],
     ["mainStem", createMainStemGeometry()],
-    ["tillerStems", createTillerGeometry()],
-    ["leaves", createLeafGeometry()],
-    ["panicle", createPanicleGeometry()],
-    ["grains", createGrainGeometry()],
+    ["tillerStems", createTillerGeometry(detail)],
+    ["leaves", createLeafGeometry(detail)],
+    ["panicle", createPanicleGeometry(detail)],
+    ["grains", createGrainGeometry(detail)],
   ];
 
   for (const [partKey, geometry] of parts) {
@@ -317,7 +323,7 @@ export function createProceduralRicePlant(modelKey = PROCEDURAL_RICE_MODEL_KEY) 
 }
 
 export class ProceduralRiceFactory {
-  createPlant(modelKey) {
-    return createProceduralRicePlant(modelKey);
+  createPlant(modelKey, options = {}) {
+    return createProceduralRicePlant(modelKey, options);
   }
 }

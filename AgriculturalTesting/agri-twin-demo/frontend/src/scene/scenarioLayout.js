@@ -160,9 +160,9 @@ export function normalizeLayoutForRegion(region, layout) {
   return {
     rows,
     columns,
-    cellWidthM: positiveNumber(layout.cellWidthM, positiveNumber(firstCell?.widthM, positiveNumber(region.cellSizeM, 10))),
-    cellDepthM: positiveNumber(layout.cellDepthM, positiveNumber(firstCell?.depthM, positiveNumber(region.cellSizeM, 10))),
-    leveeWidthM: Math.max(0, Number(layout.leveeWidthM) || Number(region.leveeWidthM) || 0.4),
+    cellWidthM: positiveNumber(firstCell?.widthM, positiveNumber(region.cellSizeM, positiveNumber(layout.cellWidthM, 10))),
+    cellDepthM: positiveNumber(firstCell?.depthM, positiveNumber(region.cellSizeM, positiveNumber(layout.cellDepthM, 10))),
+    leveeWidthM: Math.max(0, Number(region.leveeWidthM) || Number(layout.leveeWidthM) || 1),
     areaMu: positiveNumber(layout.areaMu ?? region.areaMu ?? firstCell?.areaMu, 1),
     rowElevations,
     blocks,

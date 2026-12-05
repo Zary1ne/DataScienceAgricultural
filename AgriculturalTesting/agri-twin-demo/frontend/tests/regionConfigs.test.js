@@ -43,3 +43,14 @@ test('selected region bounds are centered around the shared scene origin', () =>
     assert.ok(Math.abs(region.sceneCenterXZ.z) < 2);
   }
 });
+
+test('initial plot states own independent soil profiles', () => {
+  const states = createInitialPlotStates();
+  const [firstId, secondId] = Object.keys(states);
+  assert.ok(states[firstId].soil?.layers?.length);
+  assert.ok(states[secondId].soil?.layers?.length);
+  assert.notEqual(states[firstId].soil, states[secondId].soil);
+  const original = states[secondId].soil.layers[0].moisture;
+  states[firstId].soil.layers[0].moisture = original + 1;
+  assert.equal(states[secondId].soil.layers[0].moisture, original);
+});

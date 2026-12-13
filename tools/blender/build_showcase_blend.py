@@ -65,7 +65,6 @@ STRESS_LEAF = {
 # 成丛展示：同一份高模做 2 个形态，再复制到 5 株，只改朝向/位置/尺度
 CLUMP_COUNT = 5
 CLUMP_DIRECTION = (0.68, -0.86, 0.26)
-CLUMP_RADIUS = 0.145
 CLUMP_ENABLED = os.environ.get("SHOWCASE_CLUMP", "1").strip() != "0"
 # SHOWCASE_KEYS=blast,brown_spot 只重建指定条目，方便调试
 ONLY_KEYS = {k.strip() for k in os.environ.get("SHOWCASE_KEYS", "").split(",")
@@ -317,9 +316,13 @@ def frame_and_finish(obj, path):
     return _pack_and_save(path)
 
 
-def _clump_objects(objs, count=CLUMP_COUNT, radius=CLUMP_RADIUS, seed=11):
+def _clump_objects(objs, count=CLUMP_COUNT, radius=None, seed=11):
     """把少量植株散成一丛：副本共享网格，只改朝向/位置/尺度。"""
     rng = random.Random(seed)
+    if radius is None:
+        # 丛的半径随株高走，幼苗期才不会散成一地
+        height = max(max(v.co.z for v in obj.data.vertices) for obj in objs)
+        radius = max(0.022, height * 0.19)
     total = list(objs)
     unique = len(total)
     for i in range(count - unique):
@@ -350,12 +353,18 @@ def frame_clump(objs, path, fstop=5.6):
     points = []
     for obj in objs:
         points.extend(V.mesh_world_points(obj, stride=3))
-    cam = V.add_camera(points, CLUMP_DIRECTION, lens=58.0, res=(1400, 1200),
-                       margin=1.06)
     lo = [min(p[i] for p in points) for i in range(3)]
     hi = [max(p[i] for p in points) for i in range(3)]
+    height = hi[2] - lo[2]
+    # 幼苗太小，按大株的景深会糊成一片
+    if height < 0.16:
+        fstop = 22.0
+    elif height < 0.35:
+        fstop = 9.0
+    cam = V.add_camera(points, CLUMP_DIRECTION, lens=58.0, res=(1400, 1200),
+                       margin=1.06)
     focus_point = Vector(((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5,
-                          lo[2] + (hi[2] - lo[2]) * 0.55))
+                          lo[2] + height * 0.55))
     focus_distance = (cam.location - focus_point).length
     scene = bpy.context.scene
     V.configure_eevee(scene, samples=96)

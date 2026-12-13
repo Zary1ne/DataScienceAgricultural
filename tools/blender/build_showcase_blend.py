@@ -72,7 +72,7 @@ ONLY_KEYS = {k.strip() for k in os.environ.get("SHOWCASE_KEYS", "").split(",")
 
 
 def setup_studio():
-    V.add_ground(size=6.0, color=(0.058, 0.050, 0.036))
+    V.add_ground(size=24.0, color=(0.058, 0.050, 0.036))
     setup_hdri_world()
     V.add_sun(energy=3.2, angle_deg=3.0, rotation=(52.0, 6.0, 38.0))
     V.add_fill(energy=20.0, location=(2.6, -2.2, 2.2))

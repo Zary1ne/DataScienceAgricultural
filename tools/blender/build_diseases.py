@@ -101,12 +101,21 @@ def add_halo_and_spot(builder, leaf, t, side, size_t, size_side, rng,
                       outer=C_BROWN, inner=C_GRAY):
     """Paint a chlorotic halo, brown rim and necrotic centre into the blade."""
     leaf.lesions.append((float(t), float(side), float(size_t), float(size_side)))
-    R.paint_leaf_lesion(builder, leaf, t, side, size_t * 1.85, size_side * 1.45,
-                        C_HALO, 0.30)
-    R.paint_leaf_lesion(builder, leaf, t, side, size_t * 1.30, size_side * 1.12,
-                        outer, 0.60)
-    R.paint_leaf_lesion(builder, leaf, t, side, size_t * 0.72, size_side * 0.58,
-                        inner, 0.92)
+    if leaf.grid_u and leaf.grid_v:
+        R.paint_leaf_lesion(builder, leaf, t, side, size_t * 1.85, size_side * 1.45,
+                            C_HALO, 0.30)
+        R.paint_leaf_lesion(builder, leaf, t, side, size_t * 1.30, size_side * 1.12,
+                            outer, 0.60)
+        R.paint_leaf_lesion(builder, leaf, t, side, size_t * 0.72, size_side * 0.58,
+                            inner, 0.92)
+        return
+    # 低模叶片是两条 strip，没有可染色的网格，改用贴合叶面的病斑几何
+    R.add_leaf_lesion(builder, leaf, t, side, size_t * 0.70, size_side * 0.95,
+                      C_HALO, C_HALO, segments=14, lift=0.00008)
+    R.add_leaf_lesion(builder, leaf, t, side, size_t * 0.52, size_side * 0.78,
+                      outer, outer, segments=14, lift=0.00014)
+    R.add_leaf_lesion(builder, leaf, t, side, size_t * 0.30, size_side * 0.45,
+                      inner, inner, segments=10, lift=0.00020)
 
 
 def disease_blast(builder, leaves, rng):

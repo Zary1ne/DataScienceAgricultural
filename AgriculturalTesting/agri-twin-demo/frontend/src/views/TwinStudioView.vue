@@ -66,7 +66,7 @@
           <span class="weather-mode-label">{{ weatherModeLabel }}</span>
         </div>
         <div v-if="weatherMode === 'actual'" class="weather-glance">
-          <div v-for="metric in weatherMetricItems.slice(0, 4)" :key="metric.key" class="weather-glance-item">
+          <div v-for="metric in weatherGlanceItems" :key="metric.key" class="weather-glance-item">
             <span>{{ metric.label }}</span>
             <strong>{{ metric.value }}</strong>
           </div>
@@ -290,6 +290,26 @@
               </button>
             </div>
           </div>
+          <section v-if="selectedObj.type === 'plot' && selectedPlotSoilProfile" class="plot-soil-layer-list">
+            <div class="plot-section-heading">
+              <span>土壤分层</span>
+              <span class="normal-count">{{ displaySoilProfile.layers.length }} 层</span>
+            </div>
+            <button
+              v-for="layer in displaySoilProfile.layers"
+              :key="layer.key"
+              class="plot-soil-layer-row"
+              type="button"
+              @click="inspectPlotSoilLayer(layer)"
+            >
+              <i class="plot-soil-layer-swatch" :style="{ background: layer.color }"></i>
+              <span class="plot-soil-layer-copy">
+                <strong>{{ layer.name }}</strong>
+                <small>{{ layer.soilLayer.depthLabel }} · {{ layer.texture }}</small>
+              </span>
+              <span class="plot-soil-layer-moisture num">{{ layer.moisture.toFixed(0) }}%</span>
+            </button>
+          </section>
           <section v-if="selectedObj.type === 'soil' && selectedObj.soilLayer" class="soil-layer-inspector">
             <div class="soil-layer-inspector-head">
               <span class="soil-layer-swatch" :style="{ background: selectedObj.soilLayer.color }"></span>
@@ -2198,6 +2218,20 @@ const currentWeatherView = computed(() => {
   const windMs = finiteOr(current.wind_speed_10m, finiteOr(snap.wind, 0) * 3.6) / 3.6;
   const range = dailyTemperatureRange.value;
   const weatherKey = WEATHER_CODE_MAP[Number(current.weather_code)] || weather.value;
+  const nextHour = forecastItems.value[0] || {};
+  const currentRain = Number(current.precipitation);
+  const precipitation = Number.isFinite(currentRain)
+    ? currentRain
+    : finiteOr(nextHour.precipitation, finiteOr(snap.rain, 0));
+  const hasCurrentProbability = current.precipitation_probability != null &&
+    current.precipitation_probability !== "" &&
+    Number.isFinite(Number(current.precipitation_probability));
+  const precipitationProbability = hasCurrentProbability
+    ? Number(current.precipitation_probability)
+    : finiteOr(
+        nextHour.precipitationProbability,
+        finiteOr(dailyForecastItems.value[0]?.precipitationProbability, null),
+      );
   return {
     temperature: Math.round(temperature),
     feelsLike: Math.round(finiteOr(current.apparent_temperature, temperature)),
@@ -2211,8 +2245,8 @@ const currentWeatherView = computed(() => {
     uv: finiteOr(current.uv_index, null),
     visibilityKm: finiteOr(current.visibility, null) == null ? null : finiteOr(current.visibility) / 1000,
     pressure: finiteOr(current.pressure_msl, null),
-    precipitation: finiteOr(current.precipitation, finiteOr(snap.rain, 0)),
-    precipitationProbability: finiteOr(current.precipitation_probability, null),
+    precipitation,
+    precipitationProbability,
     aqi: finiteOr(airCurrent.european_aqi, finiteOr(airCurrent.us_aqi, null)),
     pm25: finiteOr(airCurrent.pm2_5, null),
     weatherKey,
@@ -2232,6 +2266,25 @@ const weatherMetricItems = computed(() => {
     { key: "pressure", icon: "压", label: "气压", value: view.pressure == null ? "--" : `${Math.round(view.pressure)} hPa`, note: view.pressure == null ? "暂无数据" : "海平面气压" },
     { key: "aqi", icon: "AQ", label: "空气质量", value: view.aqi == null ? "--" : String(Math.round(view.aqi)), note: view.aqi == null ? "暂无数据" : `${airQualityLevel(view.aqi)}${view.pm25 == null ? "" : ` · PM2.5 ${view.pm25.toFixed(0)}`}` },
     { key: "rain", icon: "雨", label: "降水", value: `${view.precipitationProbability == null ? "--" : Math.round(view.precipitationProbability) + "%"}`, note: `${view.precipitation.toFixed(1)} mm/h` },
+  ];
+});
+
+const weatherGlanceItems = computed(() => {
+  const view = currentWeatherView.value;
+  return [
+    ...weatherMetricItems.value.slice(0, 4),
+    {
+      key: "rainfall",
+      label: "降雨量",
+      value: `${view.precipitation.toFixed(1)} mm/h`,
+    },
+    {
+      key: "rain-probability",
+      label: "降水概率",
+      value: view.precipitationProbability == null
+        ? "--"
+        : `${Math.round(view.precipitationProbability)}%`,
+    },
   ];
 });
 
@@ -2628,7 +2681,15 @@ function onSoilSelect(layer) {
 }
 
 function inspectPlotSoilLayer(layer) {
-  onSoilSelect(layer);
+  const soilLayer = layer?.soilLayer || layer;
+  const plotId = soilLayer?.plotId || selectedObj.value?.id || lastPlotSelection.value?.id;
+  if (plotId) {
+    sceneRef.value?.selectSoilPlot?.(plotId);
+    sceneRef.value?.highlightSoilLayer?.(plotId, soilLayer.key);
+    sceneRef.value?.expandSoilInspectionLayers?.();
+    soilLayersExpanded.value = true;
+  }
+  onSoilSelect(soilLayer);
 }
 
 function selectSoilProfileLayer(layer) {
@@ -2646,6 +2707,7 @@ function toggleSoilLayerExpansion() {
 function returnToPlotParcel() {
   if (!lastPlotSelection.value) return;
   sceneRef.value?.collapseSoilInspectionLayers?.();
+  sceneRef.value?.highlightSoilLayer?.(lastPlotSelection.value.id, null);
   soilLayersExpanded.value = false;
   selectedObj.value = lastPlotSelection.value;
   sceneRef.value?.clearSoilMarker?.();
@@ -3480,6 +3542,7 @@ async function loadRegionWeather(region) {
         temperature: Math.round(Number(temperatures[index])),
         feelsLike: Math.round(finiteOr(feels[index], temperatures[index])),
         precipitationProbability: Math.round(finiteOr(rainChance[index], 0)),
+        precipitation: finiteOr(data.hourly?.precipitation?.[index], 0),
         humidity: Math.round(finiteOr(humidity[index], 0)),
         windKmh: Math.round(finiteOr(windSpeed[index], 0)),
         windDirection: compassDirection(windDirection[index]),
@@ -4895,6 +4958,70 @@ onBeforeUnmount(() => {
 
 .plot-soil-quick-actions .plot-soil-expand-btn {
   flex: 1;
+}
+
+.plot-soil-layer-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.plot-soil-layer-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 7px 8px;
+  border: 1px solid rgba(118, 174, 157, 0.14);
+  border-radius: 6px;
+  background: rgba(9, 24, 27, 0.52);
+  color: #b8cbc6;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.plot-soil-layer-row:hover,
+.plot-soil-layer-row:focus-visible {
+  outline: none;
+  border-color: rgba(112, 226, 190, 0.46);
+  background: rgba(22, 59, 57, 0.62);
+}
+
+.plot-soil-layer-swatch {
+  width: 18px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.plot-soil-layer-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.plot-soil-layer-copy strong {
+  color: #d4e2de;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.plot-soil-layer-copy small {
+  min-width: 0;
+  color: #7f9892;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plot-soil-layer-moisture {
+  color: #8ecbb9;
+  font-size: 10px;
 }
 
 .plot-soil-store-actions button {

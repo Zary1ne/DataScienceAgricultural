@@ -254,7 +254,14 @@ export function buildSnapshotFromActual(raw = {}) {
 /** 小雨以上显示雨效 */
 export function shouldShowRain(snapshot) {
   if (!snapshot) return false;
-  return Number(snapshot.rain) > 0.5;
+  // 天气码已经判定为降雨时，即使小时雨量很低也要与“当前天气”标签保持一致。
+  return snapshot.key === "rain" || Number(snapshot.rain) > 0.05;
+}
+
+/** 低温降水显示固定中等雪量的雪效，雨雪视觉互斥。 */
+export function shouldShowSnow(snapshot) {
+  if (!snapshot) return false;
+  return Number(snapshot.rain) > 0.5 && Number(snapshot.temperature) <= 2;
 }
 
 /**

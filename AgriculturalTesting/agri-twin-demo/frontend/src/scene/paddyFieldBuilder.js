@@ -173,14 +173,9 @@ function addSitePadRing(regionRoot, region, resources) {
     maxZ: field.maxZ + SITE_PAD_MARGIN_Z_M,
   };
   const topY = Math.min(...region.cells.map((cell) => Number(cell.elevationM) || 0)) + SITE_PAD_TOP_OFFSET_M;
-  const profile = getSoilRegionProfile(region.key);
-  const topColor = new THREE.Color(profile.layers[0].base).lerp(new THREE.Color(0x526b3d), 0.42);
-  const topMaterial = new THREE.MeshLambertMaterial({ color: topColor });
   const sideMaterial = new THREE.MeshLambertMaterial({ color: 0x574735 });
-  const materials = [sideMaterial, sideMaterial, topMaterial, sideMaterial, sideMaterial, sideMaterial];
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   resources.geometries.add(geometry);
-  resources.materials.add(topMaterial);
   resources.materials.add(sideMaterial);
 
   const segments = [
@@ -215,6 +210,19 @@ function addSitePadRing(regionRoot, region, resources) {
   ].filter((segment) => segment.width > 0.1 && segment.depth > 0.1);
 
   const meshes = segments.map((segment) => {
+    const topTexture = createGrassTexture(
+      Math.max(2, segment.width / 9),
+      Math.max(2, segment.depth / 9),
+    );
+    const topMaterial = new THREE.MeshLambertMaterial({ map: topTexture });
+    const materials = [
+      sideMaterial,
+      sideMaterial,
+      topMaterial,
+      sideMaterial,
+      sideMaterial,
+      sideMaterial,
+    ];
     const mesh = new THREE.Mesh(geometry, materials);
     mesh.name = `${region.rootName}_SitePad_${segment.name}`;
     mesh.position.set(
@@ -232,6 +240,8 @@ function addSitePadRing(regionRoot, region, resources) {
       maxZ: segment.centerZ + segment.depth / 2,
     };
     regionRoot.add(mesh);
+    resources.materials.add(topMaterial);
+    resources.textures.add(topTexture);
     return mesh;
   });
 
@@ -258,12 +268,12 @@ function addCanalSegment(parent, resources, options) {
   water.scale.set(width * 0.62, 1, length * 0.985);
   water.renderOrder = 1;
 
-  const flowGeometry = new THREE.PlaneGeometry(0.13, 0.32);
+  const flowGeometry = new THREE.PlaneGeometry(0.18, 0.44);
   flowGeometry.rotateX(-Math.PI / 2);
   const flowMaterial = new THREE.MeshBasicMaterial({
     color: flowColor,
     transparent: true,
-    opacity: 0.52,
+    opacity: 0.7,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
@@ -317,6 +327,83 @@ function addCanalEndpointGate(parent, resources, point, width, color, name) {
   resources.materials.add(concreteMaterial);
   resources.materials.add(gateMaterial);
   return { group, gate, material: gateMaterial };
+}
+
+const OUTFALL_FLOW_VERTEX = `
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const OUTFALL_FLOW_FRAGMENT = `
+  uniform float uTime;
+  uniform float uIntensity;
+  uniform vec3 uColor;
+  varying vec2 vUv;
+
+  void main() {
+    float wave = sin(vUv.y * 34.0 - uTime * 12.0 + sin(vUv.x * 15.0 + uTime * 1.8) * 1.3) * 0.5 + 0.5;
+    float edge = smoothstep(0.0, 0.06, vUv.x) * (1.0 - smoothstep(0.94, 1.0, vUv.x));
+    float alpha = (0.2 + wave * 0.62) * edge * uIntensity;
+    vec3 color = mix(uColor * 0.55, min(vec3(1.0), uColor * 1.35), wave);
+    gl_FragColor = vec4(color, alpha);
+  }
+`;
+
+function addOutfallFlowVisual(group, resources, width) {
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0 },
+      uColor: { value: new THREE.Color(0xe3b05f) },
+    },
+    vertexShader: OUTFALL_FLOW_VERTEX,
+    fragmentShader: OUTFALL_FLOW_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const ribbonGeometry = new THREE.PlaneGeometry(width * 0.72, 1.15, 1, 8);
+  ribbonGeometry.rotateX(-Math.PI / 2);
+  const ribbon = new THREE.Mesh(ribbonGeometry, material);
+  ribbon.position.set(0, 0.09, 0.62);
+  ribbon.renderOrder = 2;
+
+  const fallGeometry = new THREE.PlaneGeometry(width * 0.72, 0.62, 1, 8);
+  const fall = new THREE.Mesh(fallGeometry, material);
+  fall.position.set(0, -0.18, 1.17);
+  fall.renderOrder = 2;
+  fall.visible = false;
+
+  const meshes = [ribbon, fall];
+  meshes.forEach((mesh) => {
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    group.add(mesh);
+  });
+  resources.geometries.add(ribbonGeometry);
+  resources.geometries.add(fallGeometry);
+  resources.materials.add(material);
+
+  return {
+    material,
+    meshes,
+    update(time, active, intensity = 1) {
+      const visible = Boolean(active);
+      const strength = THREE.MathUtils.clamp(Number(intensity) || 0, 0, 1);
+      meshes.forEach((mesh) => {
+        mesh.visible = visible;
+      });
+      if (!visible) return;
+      material.uniforms.uTime.value = time;
+      material.uniforms.uIntensity.value = 0.35 + strength * 0.65;
+      fall.scale.y = 0.9 + Math.sin(time * 5.4) * 0.08;
+    },
+  };
 }
 
 function addHydrologyVisuals(
@@ -382,6 +469,11 @@ function addHydrologyVisuals(
     drain.widthM,
     0xd7a14e,
     `${region.rootName}_OutfallGate`,
+  );
+  const outfallFlow = addOutfallFlowVisual(
+    outfallEndpoint.group,
+    resources,
+    drain.widthM,
   );
   const sourceInfrastructureId = `${region.id}:source-intake`;
   const outfallInfrastructureId = `${region.id}:outfall-gate`;
@@ -462,6 +554,7 @@ function addHydrologyVisuals(
   return {
     mainVisual,
     drainVisual,
+    outfallFlow,
     mainWater: mainVisual.water,
     drainWater: drainVisual.water,
     branches: branchVisuals,
@@ -1064,28 +1157,123 @@ function componentPlacement(type) {
   return placements[type] || { x: 0, z: 0, rotationY: 0 };
 }
 
-// P9: 程序化草地纹理（Canvas 噪点），避免田外是一整片纯色/网格虚空
-function createGrassTexture() {
-  const size = 256;
+// 可平铺的柔和草纹。避免随机小方块在远处缩略后产生明显像素噪点。
+let grassPatternCanvas = null;
+
+function grassRandom(seed) {
+  let value = seed >>> 0;
+  return () => {
+    value += 0x6d2b79f5;
+    let next = value;
+    next = Math.imul(next ^ (next >>> 15), next | 1);
+    next ^= next + Math.imul(next ^ (next >>> 7), next | 61);
+    return ((next ^ (next >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function createGrassPatternCanvas() {
+  if (grassPatternCanvas) return grassPatternCanvas;
+
+  const size = 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#24432b";
+  const random = grassRandom(0x5ea4f13);
+  const rgba = (color, alpha) => `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${alpha})`;
+  const base = [61, 88, 52];
+  const shades = [
+    [41, 69, 42],
+    [75, 105, 61],
+    [51, 80, 45],
+    [91, 119, 67],
+    [36, 61, 38],
+  ];
+
+  ctx.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
   ctx.fillRect(0, 0, size, size);
-  const shades = ["#1f3b26", "#2c5233", "#37633d", "#29492f", "#3f6d45"];
-  for (let i = 0; i < 5200; i += 1) {
-    ctx.fillStyle = shades[i % shades.length];
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    ctx.fillRect(x, y, 1 + Math.random() * 2, 1 + Math.random() * 3);
+
+  function forWrappedCopies(x, y, radius, draw) {
+    for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
+      for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+        const copyX = x + offsetX * size;
+        const copyY = y + offsetY * size;
+        if (
+          copyX + radius < 0 ||
+          copyX - radius > size ||
+          copyY + radius < 0 ||
+          copyY - radius > size
+        ) {
+          continue;
+        }
+        draw(copyX, copyY);
+      }
+    }
   }
-  const texture = new THREE.CanvasTexture(canvas);
+
+  // 大尺度色斑先打散纯色感，再叠加小尺度草丝；边缘通过环绕复制保持平铺无缝。
+  for (let index = 0; index < 170; index += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const radius = 7 + random() * 36;
+    const color = shades[index % shades.length];
+    const alpha = 0.035 + random() * 0.055;
+    forWrappedCopies(x, y, radius, (drawX, drawY) => {
+      const gradient = ctx.createRadialGradient(drawX, drawY, 0, drawX, drawY, radius);
+      gradient.addColorStop(0, rgba(color, alpha));
+      gradient.addColorStop(0.64, rgba(color, alpha * 0.55));
+      gradient.addColorStop(1, rgba(color, 0));
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(drawX, drawY, radius, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  ctx.lineCap = "round";
+  for (let index = 0; index < 2600; index += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const angle = -Math.PI / 2 + (random() - 0.5) * 1.15;
+    const length = 1.4 + random() * 5.2;
+    const endX = Math.cos(angle) * length;
+    const endY = Math.sin(angle) * length;
+    const color = shades[index % shades.length];
+    ctx.strokeStyle = rgba(color, 0.08 + random() * 0.16);
+    ctx.lineWidth = 0.45 + random() * 0.85;
+    forWrappedCopies(x, y, length + 2, (drawX, drawY) => {
+      ctx.beginPath();
+      ctx.moveTo(drawX, drawY);
+      ctx.lineTo(drawX + endX, drawY + endY);
+      ctx.stroke();
+    });
+  }
+
+  for (let index = 0; index < 760; index += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const radius = 0.45 + random() * 0.75;
+    ctx.fillStyle = rgba(shades[index % shades.length], 0.08 + random() * 0.12);
+    forWrappedCopies(x, y, radius + 1, (drawX, drawY) => {
+      ctx.beginPath();
+      ctx.arc(drawX, drawY, radius, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  grassPatternCanvas = canvas;
+  return grassPatternCanvas;
+}
+
+function createGrassTexture(repeatX = 18, repeatY = 10) {
+  const texture = new THREE.CanvasTexture(createGrassPatternCanvas());
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(26, 14);
+  texture.repeat.set(repeatX, repeatY);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   return texture;
 }
 
@@ -1313,7 +1501,56 @@ function selectedRiceColor(partKey, progress) {
   return new THREE.Color().setHSL(0.29 - maturity * 0.08, 0.48, 0.38 + maturity * 0.08);
 }
 
-function createSelectedParcelRice(plotId, state, widthM, depthM) {
+function createSelectedParcelRice(plotId, state, cell, widthM, depthM, modelSet = null) {
+  const wrapper = new THREE.Group();
+  wrapper.name = `SelectedParcelRice_${plotId}`;
+
+  if (modelSet?.size) {
+    const previewCell = {
+      ...cell,
+      id: plotId,
+      centerXZ: { x: 0, z: 0 },
+      elevationM: 0,
+      widthM,
+      depthM,
+    };
+    const previewRegion = [{
+      id: `selected-preview-${plotId}`,
+      name: 'Selected parcel',
+      originXZ: { x: 0, z: 0 },
+      cells: [previewCell],
+      totalWidthM: widthM,
+      totalDepthM: depthM,
+    }];
+    const batches = createBlenderRiceBatches(
+      { [plotId]: state },
+      previewRegion,
+      plotId,
+      modelSet,
+    );
+    const selectedShadows = batches.root.getObjectByName('RiceClumpShadows');
+    if (selectedShadows) selectedShadows.count = PLANTS_PER_PLOT;
+    wrapper.add(batches.root);
+    wrapper.scale.setScalar(0.82);
+    let disposed = false;
+    return {
+      group: wrapper,
+      mode: 'blender',
+      update(time, weatherSnapshot, harvestAmount) {
+        if (disposed) return;
+        // A small positive distance activates the selected plot's near GLB stage model.
+        batches.update(time, weatherSnapshot, plotId, 0.1, harvestAmount);
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        wrapper.remove(batches.root);
+        batches.dispose();
+        wrapper.clear();
+      },
+    };
+  }
+
   const progress = THREE.MathUtils.clamp(
     Number.isFinite(state?.physiologicalProgress) ? state.physiologicalProgress : 35,
     0,
@@ -1336,8 +1573,7 @@ function createSelectedParcelRice(plotId, state, widthM, depthM) {
   const visibility = getRicePartVisibility(progress);
   const heightScale = riceHeightScaleAt(progress);
   const compact = maturityCompactAt(progress);
-  const group = new THREE.Group();
-  group.name = `SelectedParcelRice_${plotId}`;
+  const group = wrapper;
   const materials = [];
   const geometries = [];
   const scratch = new THREE.Object3D();
@@ -1374,10 +1610,26 @@ function createSelectedParcelRice(plotId, state, widthM, depthM) {
     geometries.push(prototypeMesh.geometry);
   });
 
-  return { group, materials, geometries };
+  return {
+    group,
+    mode: 'procedural-fallback',
+    update() {},
+    dispose() {
+      materials.forEach((material) => material.dispose());
+      geometries.forEach((geometry) => geometry.dispose());
+      group.clear();
+    },
+  };
 }
 
-function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resources) {
+function createPlotSoilBoxSystem(
+  root,
+  regions,
+  regionRoots,
+  plotStates,
+  resources,
+  getRiceModelSet,
+) {
   const boxGeometry = new THREE.BoxGeometry(1, 1, 1);
   const edgeGeometry = new THREE.EdgesGeometry(boxGeometry);
   resources.geometries.add(boxGeometry);
@@ -1397,6 +1649,7 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
   });
   resources.materials.add(edgeMaterial);
   let selection = null;
+  let highlightedLayerKey = null;
 
   for (const region of regions) {
     const regionRoot = regionRoots.get(region.id);
@@ -1508,6 +1761,7 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
     if (!selection) return;
     setOverviewVisible(selection.record, true);
     setOverviewDimmed(null);
+    selection.parcelRice?.dispose();
     if (selection.group.parent) selection.group.parent.remove(selection.group);
     selection.layers.forEach((layer) => layer.mesh.material.dispose());
     selection.extraMaterials?.forEach((material) => material.dispose());
@@ -1516,7 +1770,23 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
       const index = pickables.indexOf(mesh);
       if (index >= 0) pickables.splice(index, 1);
     });
+    highlightedLayerKey = null;
     selection = null;
+  }
+
+  function highlightSoilLayer(plotId, layerKey) {
+    if (!selection || selection.plotId !== plotId) return false;
+    highlightedLayerKey = highlightedLayerKey === layerKey ? null : layerKey;
+    const highlightColor = new THREE.Color(0x9ff3d6);
+    for (const layer of selection.layers) {
+      const selected = layer.layerKey === highlightedLayerKey;
+      layer.mesh.material.color.copy(layer.baseColor);
+      if (selected) layer.mesh.material.color.lerp(highlightColor, 0.34);
+      layer.mesh.material.emissive.setHex(selected ? 0x173f37 : 0x000000);
+      layer.mesh.material.emissiveIntensity = selected ? 0.8 : 0;
+      layer.mesh.material.needsUpdate = true;
+    }
+    return highlightedLayerKey;
   }
 
   function selectPlot(plotId) {
@@ -1567,7 +1837,13 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
 
       const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial);
       mesh.add(outline);
-      layers.push({ mesh, index, centerY: metrics.centerY });
+      layers.push({
+        mesh,
+        index,
+        centerY: metrics.centerY,
+        layerKey: layer.key,
+        baseColor: new THREE.Color(layer.color),
+      });
     });
 
     const parcelWidth = record.cell.widthM * 0.9;
@@ -1618,13 +1894,13 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
     const parcelRice = createSelectedParcelRice(
       plotId,
       plotStates[plotId],
+      record.cell,
       parcelWidth,
       parcelDepth,
+      getRiceModelSet?.(),
     );
     parcelRice.group.position.y = 0.14;
     surfaceGroup.add(parcelRice.group);
-    extraMaterials.push(...parcelRice.materials);
-    extraGeometries.push(...parcelRice.geometries);
 
     record.regionRoot.add(group);
     selection = {
@@ -1643,6 +1919,7 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
       surfaceGroup,
       extraMaterials,
       extraGeometries,
+      parcelRice,
     };
     setOverviewDimmed(plotId);
     return true;
@@ -1706,7 +1983,31 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
     };
   }
 
-  function update(dt) {
+  function replaceSelectedRice(plotId, state) {
+    if (!selection || selection.plotId !== plotId) return;
+    selection.parcelRice?.dispose();
+    const parcelWidth = selection.record.cell.widthM * 0.9;
+    const parcelDepth = selection.record.cell.depthM * 0.9;
+    const parcelRice = createSelectedParcelRice(
+      plotId,
+      state,
+      selection.record.cell,
+      parcelWidth,
+      parcelDepth,
+      getRiceModelSet?.(),
+    );
+    parcelRice.group.position.y = 0.14;
+    selection.surfaceGroup.add(parcelRice.group);
+    selection.parcelRice = parcelRice;
+  }
+
+  function setRiceModels(models) {
+    if (!selection) return false;
+    replaceSelectedRice(selection.plotId, plotStates[selection.plotId]);
+    return Boolean(models?.size || getRiceModelSet?.()?.size);
+  }
+
+  function update(dt, context = {}) {
     if (!selection) return;
     const lerp = Math.min(1, Math.max(0.05, dt * 4.2));
     selection.currentY += (selection.targetY - selection.currentY) * lerp;
@@ -1715,6 +2016,11 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
     selection.group.position.y = selection.currentY;
     selection.group.scale.setScalar(selection.currentScale);
     applySelectionLayerPositions(selection, selection.currentGap);
+    selection.parcelRice?.update(
+      context.time || 0,
+      context.weatherSnapshot,
+      context.harvestAmount || 0,
+    );
   }
 
   return {
@@ -1729,6 +2035,8 @@ function createPlotSoilBoxSystem(root, regions, regionRoots, plotStates, resourc
     getSelectionPose,
     getSelectionTargetPose,
     update,
+    setRiceModels,
+    highlightSoilLayer,
     getSelectedPlotId: () => selection?.plotId || null,
   };
 }
@@ -1776,7 +2084,7 @@ export function createPaddyFieldScene(
   let riceBatches;
   let unsubscribeRiceModels = null;
   let riceSceneDisposed = false;
-  const loadedRiceModels = previewMode ? null : getRiceModelSet();
+  let riceModelSet = previewMode ? null : getRiceModelSet();
   if (previewMode) {
     const previewRoot = new THREE.Group();
     previewRoot.name = 'RicePreviewPlaceholder';
@@ -1786,13 +2094,13 @@ export function createPaddyFieldScene(
       setGlobalInstanceLimit() {},
       dispose() { previewRoot.clear(); },
     };
-  } else if (loadedRiceModels) {
+  } else if (riceModelSet) {
     // Blender 稻株：按生育期/环境胁迫分档的 GLB 几何
     riceBatches = createBlenderRiceBatches(
       plotStates,
       regions,
       options.selectedPlotId ?? null,
-      loadedRiceModels
+      riceModelSet
     );
     riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
   } else {
@@ -1800,6 +2108,8 @@ export function createPaddyFieldScene(
     riceBatches = createRiceInstanceBatches(plotStates, regions);
     riceBatches.setGlobalInstanceLimit(riceBatches.instanceCapacity);
     unsubscribeRiceModels = onRiceModelsReady((models) => {
+      riceModelSet = models;
+      soilBoxSystem?.setRiceModels(models);
       if (riceSceneDisposed || !root.parent) return;
       const upgraded = createBlenderRiceBatches(
         plotStates,
@@ -1862,6 +2172,7 @@ export function createPaddyFieldScene(
       regionRoots,
       plotStates,
       resources,
+      () => riceModelSet,
     );
     soilPickables = soilBoxSystem.pickables;
   }
@@ -1869,12 +2180,14 @@ export function createPaddyFieldScene(
 
   // P9: 大田外围草地底板 —— 带纹理的草绿平面（同时作为全局设备的拾取面）
   // 位于田块下方（y=-0.62），不会遮挡任何稻田
-  const groundGeometry = new THREE.PlaneGeometry(
-    Math.max(130, maxX - minX + 74),
-    Math.max(82, maxZ - minZ + 54)
-  );
+  const groundWidth = Math.max(130, maxX - minX + 74);
+  const groundDepth = Math.max(82, maxZ - minZ + 54);
+  const groundGeometry = new THREE.PlaneGeometry(groundWidth, groundDepth);
   groundGeometry.rotateX(-Math.PI / 2);
-  const groundTexture = createGrassTexture();
+  const groundTexture = createGrassTexture(
+    Math.max(10, groundWidth / 11),
+    Math.max(7, groundDepth / 11),
+  );
   const groundMaterial = new THREE.MeshLambertMaterial({ map: groundTexture });
   const groundMesh = new THREE.Mesh(groundGeometry, groundMaterial);
   groundMesh.name = "GlobalGround";
@@ -2042,7 +2355,7 @@ export function createPaddyFieldScene(
 
   const flowScratch = new THREE.Object3D();
 
-  function animateCanalFlow(visual, time, active, water) {
+  function animateCanalFlow(visual, time, active, water, speedScale = 1) {
     const markers = visual?.flowMarkers;
     if (!markers) return;
     markers.visible = active;
@@ -2051,7 +2364,7 @@ export function createPaddyFieldScene(
     const count = visual.flowCount || 1;
     const span = Math.max(0.4, (visual.flowLength || 1) - 0.4);
     for (let index = 0; index < count; index += 1) {
-      const raw = (time * 0.18 + index / count + (visual.flowPhase || 0)) % 1;
+      const raw = (time * 0.18 * speedScale + index / count + (visual.flowPhase || 0)) % 1;
       const progress = raw < 0 ? raw + 1 : raw;
       const z = visual.flowDirection < 0
         ? span / 2 - progress * span
@@ -2082,14 +2395,27 @@ export function createPaddyFieldScene(
     animateCanalFlow(
       binding.visuals.mainVisual,
       time,
-      anyInletOpen || binding.system.state.sourceFlow > 0.005,
+      anyInletOpen ||
+        binding.system.state.sourceFlow > 0.005 ||
+        (binding.system.state.intakeGateOpen && binding.system.state.mainLevel > 0.205),
       binding.visuals.mainWater,
+      anyInletOpen ? 1.25 : 0.72,
     );
+    const drainActive =
+      anyOutletOpen ||
+      binding.system.state.drainFlow > 0.005 ||
+      (binding.system.state.outfallGateOpen && binding.system.state.drainLevel > 0.061);
     animateCanalFlow(
       binding.visuals.drainVisual,
       time,
-      anyOutletOpen || binding.system.state.drainFlow > 0.005,
+      drainActive,
       binding.visuals.drainWater,
+      anyOutletOpen ? 1.2 : 0.62,
+    );
+    binding.visuals.outfallFlow?.update(
+      time,
+      binding.system.state.drainFlow > 0.005,
+      THREE.MathUtils.clamp(binding.system.state.drainFlow / 0.12, 0, 1),
     );
     for (const branch of binding.visuals.branches || []) {
       animateCanalFlow(
@@ -2311,6 +2637,12 @@ export function createPaddyFieldScene(
     selectSoilPlot(plotId) {
       return Boolean(soilBoxSystem?.selectPlot(plotId));
     },
+    highlightSelectedSoilLayer(plotId, layerKey) {
+      return Boolean(soilBoxSystem?.highlightSoilLayer(plotId, layerKey));
+    },
+    highlightSelectedSoilLayer(plotId, layerKey) {
+      return Boolean(soilBoxSystem?.highlightSoilLayer(plotId, layerKey));
+    },
     clearSoilPlotSelection() {
       soilBoxSystem?.clearSelection();
     },
@@ -2432,7 +2764,11 @@ export function createPaddyFieldScene(
         syncHydraulicFlow(binding, time);
       }
 
-      soilBoxSystem?.update(dt);
+      soilBoxSystem?.update(dt, {
+        time,
+        weatherSnapshot: context.weatherSnapshot || context.weather,
+        harvestAmount: context.harvestAmount || 0,
+      });
 
       riceBatches.update(
         time,
@@ -2448,6 +2784,20 @@ export function createPaddyFieldScene(
         if (!group.userData.enabled) return;
         const sprinkler = group.userData.sprinkler;
         if (sprinkler) sprinkler.update(dt);
+        const drainageJets = group.userData.drainageJets;
+        if (drainageJets) {
+          drainageJets.forEach((jet, index) => {
+            const pulse = 0.96 + Math.sin(time * 8.5 + index * 1.4) * 0.04;
+            jet.scale.set(1, pulse, 1);
+          });
+        }
+        const waterFlowMaterials = group.userData.waterFlowMaterials;
+        if (waterFlowMaterials) {
+          waterFlowMaterials.forEach((material) => {
+            const uniforms = material.userData?.waterFlowUniforms;
+            if (uniforms) uniforms.uTime.value = time;
+          });
+        }
         const irrigationJets = group.userData.irrigationJets;
         if (irrigationJets) {
           irrigationJets.forEach((jet, index) => {

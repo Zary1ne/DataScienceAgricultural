@@ -555,10 +555,10 @@ function applyWeather() {
   if (ambientLight) ambientLight.intensity = isSunny ? 0.98 : isRain ? 0.5 : isCloudy ? 0.8 : 0.68;
   if (hemisphereLight) hemisphereLight.intensity = isSunny ? 1.05 : isRain ? 0.52 : isCloudy ? 0.88 : 0.72;
 
-  scene.background.setHex(isRain ? 0x172431 : isCloudy ? 0x273440 : isWindy ? 0x263645 : 0x344c61);
-  scene.fog.color.setHex(isRain ? 0x172431 : isCloudy ? 0x202c36 : isWindy ? 0x1b2b38 : 0x0a0e17);
-  scene.fog.near = isRain ? 55 : isCloudy ? 70 : 80;
-  scene.fog.far = isRain ? 300 : isCloudy ? 340 : 380;
+  scene.background.setHex(isRain ? 0x233844 : isCloudy ? 0x7f9daf : isWindy ? 0x607f91 : 0x789ab3);
+  scene.fog.color.setHex(isRain ? 0x233844 : isCloudy ? 0x7894a4 : isWindy ? 0x587586 : 0x6f91a9);
+  scene.fog.near = isRain ? 34 : isCloudy ? 68 : 76;
+  scene.fog.far = isRain ? 270 : isCloudy ? 380 : 440;
   if (starField) starField.visible = false;
   if (!isRain && renderPixelScale !== 1) setRenderPixelScale(1);
 }
@@ -1478,7 +1478,7 @@ onMounted(() => {
   // P4 性能优化：彻底关阴影（稻田大面积阴影计算极贵）
   renderer.shadowMap.enabled = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 1.24;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.style.display = "block";
   el.appendChild(renderer.domElement);

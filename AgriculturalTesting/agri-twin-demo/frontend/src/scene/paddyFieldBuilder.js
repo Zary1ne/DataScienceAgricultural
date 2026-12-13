@@ -1776,7 +1776,6 @@ export function createPaddyFieldScene(
   let riceBatches;
   let unsubscribeRiceModels = null;
   let riceSceneDisposed = false;
-  const totalPlotCount = regions.reduce((total, region) => total + region.cells.length, 0);
   const loadedRiceModels = previewMode ? null : getRiceModelSet();
   if (previewMode) {
     const previewRoot = new THREE.Group();
@@ -1814,7 +1813,6 @@ export function createPaddyFieldScene(
       riceBatches.setGlobalInstanceLimit(totalPlotCount * PLANTS_PER_PLOT);
       root.add(riceBatches.root);
     });
-  }
   }
   let simulationAccumulator = 0;
   let elapsedSeconds = 0;

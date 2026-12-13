@@ -155,8 +155,10 @@ function extractRiceCard(gltf, key) {
 function extractRiceModel(gltf, key) {
   const geometries = [];
   gltf.scene.updateMatrixWorld(true);
+  let maps = null;
   gltf.scene.traverse((object) => {
     if (!object.isMesh || !object.geometry) return;
+    if (!maps && object.material) maps = pickMaps(gltf, object.material, key);
     const geometry = object.geometry.clone();
     geometry.applyMatrix4(object.matrixWorld);
     geometries.push(geometry);
@@ -190,12 +192,59 @@ function extractRiceModel(gltf, key) {
     key,
     geometry,
     height,
+    maps,
     triangles: Math.round(indexCount / 3),
   };
 }
 
+// 40 个 GLB 内嵌的是同一份图集，按图片名去重复用，避免显存翻几十倍
+const TEXTURE_CACHE = new Map();
+
+// glTF 里的贴图没有名字时无法安全判断是否同一张，直接各用各的
+function textureAssetName(gltf, texture) {
+  const parser = gltf.parser;
+  const association = parser?.associations?.get?.(texture);
+  const textureIndex = association?.textures;
+  if (textureIndex == null) return null;
+  const textureDef = parser.json?.textures?.[textureIndex];
+  const imageDef = parser.json?.images?.[textureDef?.source];
+  return imageDef?.name || null;
+}
+
+function registerTexture(gltf, texture, colorSpace) {
+  if (!texture) return null;
+  const name = textureAssetName(gltf, texture);
+  const image = texture.image;
+  const key = name
+    ? `${name}|${image?.width || 0}x${image?.height || 0}`
+    : null;
+  const cached = key ? TEXTURE_CACHE.get(key) : null;
+  if (cached) {
+    texture.dispose();
+    return cached;
+  }
+  texture.colorSpace = colorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  if (key) TEXTURE_CACHE.set(key, texture);
+  return texture;
+}
+
+function pickMaps(gltf, material, modelKey) {
+  if (!material || !material.map) return null;
+  const map = registerTexture(gltf, material.map, THREE.SRGBColorSpace);
+  if (!map) return null;
+  const normalMap = registerTexture(gltf, material.normalMap, THREE.NoColorSpace);
+  const roughnessMap = registerTexture(gltf, material.roughnessMap, THREE.NoColorSpace);
+  if (!normalMap && !roughnessMap) {
+    console.debug(`[rice-model] ${modelKey} 只有底色贴图`);
+  }
+  return { map, normalMap, roughnessMap };
+}
+
 function prepareAttributes(geometry) {
-  for (const name of ["uv", "uv1", "uv2", "tangent", "skinIndex", "skinWeight"]) {
+  // 保留 uv：贴图材质需要；tangent 由 three 用屏幕导数推算，省显存
+  for (const name of ["uv1", "uv2", "tangent", "skinIndex", "skinWeight"]) {
     if (geometry.attributes[name]) geometry.deleteAttribute(name);
   }
   if (!geometry.attributes.normal) geometry.computeVertexNormals();

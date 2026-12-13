@@ -83,13 +83,26 @@ transformed.z += cos(riceSwayPhase * 0.73) * riceSway * 0.36 * max(transformed.y
 /**
  * Blender GLB 稻株材质：模型按生育期/胁迫分档，不再做生长形变，
  * 只保留实例可见性、风摆、顶点色与实例色（健康/枯黄染色）。
+ *
+ * 贴图来自 GLB 内嵌的 PBR 图集：底色图集只提供明度细节（叶脉/斑驳），
+ * 颜色仍由顶点色决定；法线图补叶脉起伏，粗糙度图区分叶面与蜡质茎秆。
  */
 export function createBlenderRiceMaterial(options = {}) {
   const windUniforms = options.windUniforms || NO_WIND;
-  const material = new THREE.MeshLambertMaterial({
+  const map = options.map || null;
+  const normalMap = options.normalMap || null;
+  const roughnessMap = options.roughnessMap || null;
+  const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap,
+    roughness: roughnessMap ? 1 : 0.7,
+    metalness: 0,
     vertexColors: true,
     side: THREE.DoubleSide,
+    envMapIntensity: options.envMapIntensity ?? 0.5,
   });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniforms.uTime;
@@ -117,7 +130,7 @@ transformed.x += riceSway * max(transformed.y, 0.0);
 transformed.z += cos(riceSwayPhase * 0.73) * riceSway * 0.36 * max(transformed.y, 0.0);`
     );
   };
-  material.customProgramCacheKey = () => "rice-blender-v1";
+  material.customProgramCacheKey = () => "rice-blender-standard-v1";
   return material;
 }
 

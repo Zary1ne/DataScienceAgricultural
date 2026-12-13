@@ -115,7 +115,12 @@ export function createBlenderRiceBatches(
     geometry.setAttribute("aPhase", phase);
     geometry.setAttribute("aSwayAmp", swayAmp);
 
-    const material = createBlenderRiceMaterial({ windUniforms });
+    const material = createBlenderRiceMaterial({
+      windUniforms,
+      map: model.maps?.map || null,
+      normalMap: model.maps?.normalMap || null,
+      roughnessMap: model.maps?.roughnessMap || null,
+    });
     const mesh = new THREE.InstancedMesh(geometry, material, MAX_PLANT_COUNT);
     mesh.instanceColor = createInstanceColors();
     mesh.name = `RiceBatchGLB_${key}`;

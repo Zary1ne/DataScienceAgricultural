@@ -22,6 +22,34 @@ from mathutils import Matrix, Vector
 TAU = math.pi * 2.0
 UP = Vector((0.0, 0.0, 1.0))
 
+# --------------------------------------------------------------------------- #
+# PBR 图集：叶片 / 茎秆 / 稻穗 / 谷粒 / 病斑 共用一张贴图，导出后前端只需一次采样
+# --------------------------------------------------------------------------- #
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TEXTURE_DIR = os.path.join(PROJECT_ROOT, "assets", "blender", "rice_textures")
+ATLAS_IMAGE = os.path.join(TEXTURE_DIR, "atlas.png")
+ATLAS_NORMAL = os.path.join(TEXTURE_DIR, "atlas_normal.png")
+ATLAS_ROUGHNESS = os.path.join(TEXTURE_DIR, "atlas_roughness.png")
+# 材质槽 → 图集 U 区间
+ATLAS_REGIONS = {
+    0: (0.00, 0.60),  # 叶片
+    1: (0.60, 0.74),  # 茎秆 / 叶鞘
+    2: (0.74, 0.84),  # 稻穗枝梗
+    3: (0.84, 0.93),  # 谷粒
+    4: (0.84, 0.93),  # 种子沿用谷粒
+    5: (0.93, 1.00),  # 病斑
+}
+TEXTURE_EXPORT = True
+
+
+def set_atlas_quality(high: bool):
+    """野外 LOD 用 512 小图，近景/细节用 1024。"""
+    global ATLAS_IMAGE, ATLAS_NORMAL, ATLAS_ROUGHNESS
+    suffix = "" if high else "_small"
+    ATLAS_IMAGE = os.path.join(TEXTURE_DIR, f"atlas{suffix}.png")
+    ATLAS_NORMAL = os.path.join(TEXTURE_DIR, f"atlas_normal{suffix}.png")
+    ATLAS_ROUGHNESS = os.path.join(TEXTURE_DIR, f"atlas_roughness{suffix}.png")
+
 
 # --------------------------------------------------------------------------- #
 # colour helpers
@@ -100,17 +128,23 @@ class MeshBuilder:
         self.faces.append(tuple(indices))
         self.face_materials.append(self.current_material)
 
-    def quad(self, p0, p1, p2, p3, c0, c1, c2, c3):
+    def quad(self, p0, p1, p2, p3, c0, c1, c2, c3, uvs=None):
         i0 = self.vertex(p0, c0)
         i1 = self.vertex(p1, c1)
         i2 = self.vertex(p2, c2)
         i3 = self.vertex(p3, c3)
+        if uvs:
+            for index, uv in zip((i0, i1, i2, i3), uvs):
+                self.set_uv(index, uv[0], uv[1])
         self.face((i0, i1, i2, i3))
 
-    def tri(self, p0, p1, p2, c0, c1, c2):
+    def tri(self, p0, p1, p2, c0, c1, c2, uvs=None):
         i0 = self.vertex(p0, c0)
         i1 = self.vertex(p1, c1)
         i2 = self.vertex(p2, c2)
+        if uvs:
+            for index, uv in zip((i0, i1, i2), uvs):
+                self.set_uv(index, uv[0], uv[1])
         self.face((i0, i1, i2))
 
     # -- tube ------------------------------------------------------------- #
@@ -143,7 +177,9 @@ class MeshBuilder:
             for j in range(sides):
                 angle = TAU * j / sides + phase
                 offset = side * (math.cos(angle) * radius) + upward * (math.sin(angle) * radius)
-                ring.append(self.vertex(point + offset, color_at(i, j / sides)))
+                index = self.vertex(point + offset, color_at(i, j / sides))
+                self.set_uv(index, i / max(1, n - 1), j / max(1, sides))
+                ring.append(index)
             rings.append(ring)
         for i in range(n - 1):
             for j in range(sides):
@@ -513,9 +549,11 @@ def add_leaf(builder: MeshBuilder, base, azimuth, length, width, alpha0,
         edge_l0 = p0 - side_a * w0 + normal_a * (fold * w0 * 1.6)
         edge_l1 = p1 - side_b * w1 + normal_b * (fold * w1 * 1.6)
         builder.quad(mid0, edge_r0, edge_r1, mid1,
-                     c0, edge_c0, edge_c1, c1)
+                     c0, edge_c0, edge_c1, c1,
+                     uvs=((t0, 0.5), (t0, 0.02), (t1, 0.02), (t1, 0.5)))
         builder.quad(mid0, mid1, edge_l1, edge_l0,
-                     c0, c1, edge_c1, edge_c0)
+                     c0, c1, edge_c1, edge_c0,
+                     uvs=((t0, 0.5), (t1, 0.5), (t1, 0.98), (t0, 0.98)))
     frame_sides.append(side_b)
     frame_normals.append(normal_b)
     return LeafRecord(points, azimuth, width, -1, -1, length, fold,
@@ -1199,7 +1237,21 @@ def builder_to_object(builder: MeshBuilder, name: str, material_name=None,
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
 
-    if hq:
+    if TEXTURE_EXPORT and os.path.isfile(ATLAS_IMAGE):
+        # 图集模式：所有材质槽重映射到同一张贴图，导出后前端只需一个材质
+        uv_layer = mesh.uv_layers[0] if mesh.uv_layers else mesh.uv_layers.new(name="UVMap")
+        for poly in mesh.polygons:
+            slot = builder.face_materials[poly.index] if poly.index < len(builder.face_materials) else 0
+            u0, u1 = ATLAS_REGIONS.get(slot, ATLAS_REGIONS[0])
+            for loop_index in poly.loop_indices:
+                vertex_index = mesh.loops[loop_index].vertex_index
+                uv = builder.uvs[vertex_index] if vertex_index < len(builder.uvs) else (0.5, 0.5)
+                uv_layer.data[loop_index].uv = (u0 + (u1 - u0) * uv[0], uv[1])
+        material = make_atlas_material(material_name or name + "_Mat")
+        mesh.materials.append(material)
+        for polygon in mesh.polygons:
+            polygon.material_index = 0
+    elif hq:
         materials = make_hq_plant_materials(
             material_name or name + "_Mat",
             lesion_texture=getattr(builder, "lesion_texture", None)
@@ -1213,6 +1265,63 @@ def builder_to_object(builder: MeshBuilder, name: str, material_name=None,
         material = make_vertex_color_material(material_name or name + "_Mat")
         mesh.materials.append(material)
     return obj
+
+
+def make_atlas_material(name: str):
+    """单材质：底色图集 + 法线 + 粗糙度，顶点色继续作为阶段/病斑染色。"""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.location = (-560, 260)
+    tex.image = bpy.data.images.load(ATLAS_IMAGE, check_existing=True)
+    tex.image.colorspace_settings.name = "sRGB"
+    tex.interpolation = "Linear"
+    links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    if "Alpha" in [socket.name for socket in bsdf.inputs]:
+        links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+
+    if os.path.isfile(ATLAS_NORMAL):
+        normal_tex = nodes.new("ShaderNodeTexImage")
+        normal_tex.location = (-560, 20)
+        normal_tex.image = bpy.data.images.load(ATLAS_NORMAL, check_existing=True)
+        normal_tex.image.colorspace_settings.name = "Non-Color"
+        normal_map = nodes.new("ShaderNodeNormalMap")
+        normal_map.location = (-280, 20)
+        normal_map.inputs["Strength"].default_value = 0.85
+        links.new(normal_tex.outputs["Color"], normal_map.inputs["Color"])
+        links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+    if os.path.isfile(ATLAS_ROUGHNESS):
+        rough_tex = nodes.new("ShaderNodeTexImage")
+        rough_tex.location = (-560, -220)
+        rough_tex.image = bpy.data.images.load(ATLAS_ROUGHNESS, check_existing=True)
+        rough_tex.image.colorspace_settings.name = "Non-Color"
+        links.new(rough_tex.outputs["Color"], bsdf.inputs["Roughness"])
+
+    bsdf.inputs["Metallic"].default_value = 0.0
+    try:
+        bsdf.inputs["IOR"].default_value = 1.42
+        bsdf.inputs["Specular IOR Level"].default_value = 0.42
+        bsdf.inputs["Sheen Weight"].default_value = 0.25
+        bsdf.inputs["Sheen Roughness"].default_value = 0.65
+        bsdf.inputs["Subsurface Weight"].default_value = 0.06
+        bsdf.inputs["Subsurface Radius"].default_value = (0.8, 0.35, 0.1)
+        bsdf.inputs["Subsurface Scale"].default_value = 0.015
+    except Exception:
+        pass
+
+    mat.use_backface_culling = False
+    for attr, value in (("blend_method", "CLIP"), ("alpha_threshold", 0.35),
+                        ("show_transparent_back", False)):
+        try:
+            setattr(mat, attr, value)
+        except Exception:
+            pass
+    return mat
 
 
 def _hq_part_material(name, roughness, sss=0.0, transmission=0.0, sheen=0.0,
@@ -1484,7 +1593,7 @@ def save_blend(path: str):
     return path
 
 
-def export_glb(path: str, objects, texcoords: bool = False):
+def export_glb(path: str, objects, texcoords: bool = True):
     import os
     os.makedirs(os.path.dirname(path), exist_ok=True)
     bpy.ops.object.select_all(action="DESELECT")
@@ -1499,7 +1608,9 @@ def export_glb(path: str, objects, texcoords: bool = False):
         export_yup=True,
         export_vertex_color="ACTIVE",
         export_normals=True,
+        export_tangents=True,
         export_texcoords=texcoords,
+        export_image_format="AUTO",
         export_cameras=False,
         export_lights=False,
         export_attributes=False,

@@ -11,6 +11,7 @@ import {
 } from "../scene/weatherState.js";
 import { createSnowParticles } from "../scene/snowParticles.js";
 import { createSkyDome, resolveSkyCondition } from "../scene/skyDome.js";
+import { applyOutdoorEnvironment } from "../scene/environmentMap.js";
 import { GLOBAL_PLOT_ID } from "../scene/farmComponents.js";
 
 const props = defineProps({
@@ -1524,6 +1525,7 @@ onMounted(() => {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.style.display = "block";
   el.appendChild(renderer.domElement);
+  applyOutdoorEnvironment(scene, renderer);
 
   hemisphereLight = new THREE.HemisphereLight(0xcbeaff, 0x687257, 0.8);
   scene.add(hemisphereLight);

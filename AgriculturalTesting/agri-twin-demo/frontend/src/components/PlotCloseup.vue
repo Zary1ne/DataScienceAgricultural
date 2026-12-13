@@ -5,6 +5,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { createPlotPlantLayout } from "../scene/riceBatchMath.js";
 import { createBlenderRiceMaterial } from "../scene/riceMaterial.js";
 import { loadRiceDetailModel } from "../scene/riceModelLoader.js";
+import { applyOutdoorEnvironment } from "../scene/environmentMap.js";
 
 const PREVIEW_PLANT_COUNT = 96;
 const PREVIEW_PLOT_SIZE = 9;
@@ -145,7 +146,12 @@ async function rebuildPlantBatch(stageKey) {
   geometry.setAttribute("aVisible", visible);
   geometry.setAttribute("aPhase", phase);
   geometry.setAttribute("aSwayAmp", swayAmp);
-  const material = createBlenderRiceMaterial({ windUniforms });
+  const material = createBlenderRiceMaterial({
+    windUniforms,
+    map: model.maps?.map || null,
+    normalMap: model.maps?.normalMap || null,
+    roughnessMap: model.maps?.roughnessMap || null,
+  });
   const batch = new THREE.InstancedMesh(geometry, material, PREVIEW_PLANT_COUNT);
   batch.name = `PlotCloseup_${stageKey}`;
   batch.userData.plotId = props.plotId;
@@ -276,6 +282,7 @@ onMounted(async () => {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.domElement.style.touchAction = "none";
   container.value.appendChild(renderer.domElement);
+  applyOutdoorEnvironment(scene, renderer);
 
   controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 0.9, 0);

@@ -74,12 +74,32 @@
                 <span class="conf-num num">{{ (r.results[0].confidence * 100).toFixed(0) }}%</span>
               </div>
             </div>
+            <div class="result-model">
+              <DiseaseModelViewer :disease="r.results[0].disease" />
+            </div>
             <div class="result-line"><b>症状</b> {{ r.results[0].symptoms }}</div>
             <div class="result-line solution"><b>防治建议</b><br />{{ r.results[0].solution }}</div>
           </div>
         </div>
       </div>
     </div>
+
+    <section class="card model-library">
+      <div class="ml-side">
+        <h2 class="section-title">病害 3D 模型库</h2>
+        <p class="ml-hint">Blender 建模的整株病状，可拖拽旋转、滚轮缩放；识别完成后结果卡里也会显示对应病株。</p>
+        <div class="mp-tabs">
+          <button
+            v-for="d in modelDiseases"
+            :key="d"
+            class="mp-tab"
+            :class="{ active: previewDisease === d }"
+            @click="previewDisease = d"
+          >{{ d }}</button>
+        </div>
+      </div>
+      <DiseaseModelViewer :disease="previewDisease" />
+    </section>
 
     <section class="card library">
       <div class="section-head">
@@ -131,8 +151,13 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import EmptyState from "../components/EmptyState.vue";
+import DiseaseModelViewer from "../components/DiseaseModelViewer.vue";
 import { detectImage, getDetectHistory, getDetectLibrary, getDetectStatus, deleteDetectHistory, clearDetectHistory } from "../api.js";
 import { notify } from "../store.js";
+
+// 有 3D 模型的 7 类病害（健康/其他病害没有模型）
+const modelDiseases = ["白叶枯病", "稻瘟病", "穗颈瘟", "纹枯病", "细菌性条斑病", "胡麻叶斑病", "虫害"];
+const previewDisease = ref("稻瘟病");
 
 const maxFiles = 5;
 const fileInput = ref(null);
@@ -819,6 +844,69 @@ onBeforeUnmount(() => {
 
 @media (max-width: 900px) {
   .detect-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 3D 病株预览 */
+.result-model {
+  margin-top: 14px;
+}
+
+.result-model:empty {
+  display: none;
+}
+
+.model-library {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 26px;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.model-library :deep(.disease-viewer) {
+  height: 320px;
+  min-height: 320px;
+}
+
+.ml-hint {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--agri-muted);
+  margin: 8px 0 16px;
+}
+
+.mp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mp-tab {
+  padding: 5px 12px;
+  border-radius: 980px;
+  border: 1px solid var(--agri-line-soft);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--agri-ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.mp-tab:hover {
+  border-color: rgba(232, 198, 110, 0.3);
+  color: var(--agri-ink);
+}
+
+.mp-tab.active {
+  border-color: rgba(232, 198, 110, 0.5);
+  background: rgba(232, 198, 110, 0.12);
+  color: var(--agri-gold);
+}
+
+@media (max-width: 900px) {
+  .model-library {
     grid-template-columns: 1fr;
   }
 }

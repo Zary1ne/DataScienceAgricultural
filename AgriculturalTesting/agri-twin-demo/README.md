@@ -173,8 +173,12 @@ npm --prefix .\frontend run test:components
 - 生育期/胁迫选择见 `frontend/src/scene/riceModelCatalog.js`；GLB 加载见 `riceModelLoader.js`；实例批次见 `blenderRiceBatches.js`。
 - 模型源文件、病害 `.blend` 位置、重建命令与验证方式见 [docs/rice-blender-models.md](docs/rice-blender-models.md)。
 
-另交付 7 个病害整株模型（白叶枯病、稻瘟病、穗颈瘟、纹枯病、细菌性条斑病、胡麻叶斑病、虫害），仅作为 Blender 资产，不接入业务：
-`D:\AgriculturalTest\assets\blender\rice_diseases\rice_disease_*.blend`。
+另交付 7 个病害整株模型（白叶枯病、稻瘟病、穗颈瘟、纹枯病、细菌性条斑病、胡麻叶斑病、虫害），已接入病害识别页：
+
+- 运行时文件：`frontend/public/models/rice/diseases/<key>.glb`（由 `assets/blender/rice_diseases/` 导出并复制）。
+- `DetectView` 页面新增「病害 3D 模型库」区块，可在 7 类病害间切换、拖拽旋转、滚轮缩放。
+- 识别结果卡会按 `labels.json` 的中文类别自动显示对应 3D 病株；「健康 / 其他病害」没有模型，卡片不显示预览。
+- 渲染组件：`frontend/src/components/DiseaseModelViewer.vue`（Three.js + GLTFLoader + OrbitControls，滚出视口自动暂停渲染）。
 
 ## 数据持久化（MySQL 8.0）
 

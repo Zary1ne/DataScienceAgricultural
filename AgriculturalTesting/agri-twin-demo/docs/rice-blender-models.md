@@ -208,7 +208,7 @@ Copy-Item assets\blender\rice_stages\rice_*.glb `
 - 田间 7000 株实例：成熟期植株 495 面/株 + 稻穗卡片 8 面/株；选中地块的 `*_near` 最多约 23k 面/株 × 140 株，仍建议中端显卡实测帧率。
 - 稻穗 billboard 在 42m 下约 7px 高，能看到实心金色穗形，但不会出现照片级谷粒细节；18–30m 建议选中地块切 `*_near` 3D 穗。
 - 病害模型的病斑是几何贴片 + 顶点色，不依赖贴图；导入其他引擎时需保留 `COLOR_0`。
-- 病害模型不参与孪生平台业务，仅作为独立的 Blender 资产交付。
+- 病害模型不参与孪生场景的植株实例化，但已接入病害识别页：GLB 位于 `frontend/public/models/rice/diseases/<key>.glb`，由 `DiseaseModelViewer.vue` 按识别结果的类别加载，页面内同时提供「病害 3D 模型库」切换预览。
 
 ## 6. 展示用 .blend（汇报 / 答辩）
 

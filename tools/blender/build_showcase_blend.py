@@ -30,13 +30,33 @@ import rice_lib as R  # noqa: E402
 
 ROOT = r"D:\AgriculturalTest"
 OUT = os.path.join(ROOT, "assets", "blender", "showcase")
+HDRI = os.path.join(ROOT, "assets", "blender", "studio_1k.hdr")
 
 
 def setup_studio():
-    V.add_ground(size=2.6)
-    V.setup_world((0.11, 0.13, 0.12), 0.55)
-    V.add_sun(energy=4.2, angle_deg=2.0, rotation=(54.0, 8.0, 36.0))
-    V.add_fill(energy=35.0, location=(2.6, -2.2, 2.2))
+    V.add_ground(size=1.9)
+    setup_hdri_world()
+    V.add_sun(energy=2.6, angle_deg=3.0, rotation=(52.0, 6.0, 38.0))
+    V.add_fill(energy=22.0, location=(2.6, -2.2, 2.2))
+
+
+def setup_hdri_world(strength=0.42):
+    """真实 HDRI 环境光：既有环境反射，也直接当背景。"""
+    world = bpy.data.worlds.new("HDRIWorld")
+    bpy.context.scene.world = world
+    world.use_nodes = True
+    nodes = world.node_tree.nodes
+    links = world.node_tree.links
+    background = nodes.get("Background")
+    if os.path.exists(HDRI):
+        env = nodes.new("ShaderNodeTexEnvironment")
+        env.location = (-420, 200)
+        env.image = bpy.data.images.load(HDRI, check_existing=True)
+        links.new(env.outputs["Color"], background.inputs["Color"])
+    else:
+        background.inputs["Color"].default_value = (0.11, 0.13, 0.12, 1.0)
+    background.inputs["Strength"].default_value = strength
+    bpy.context.scene.render.film_transparent = False
 
 
 def setup_sky_world(strength=0.18):
@@ -85,6 +105,8 @@ def apply_material(obj):
             continue
         nodes = mat.node_tree.nodes
         links = mat.node_tree.links
+        if any(node.type == "BSDF_TRANSPARENT" for node in nodes):
+            continue  # 病斑贴花材质自带 alpha 混合，不参与改写
         bsdf = nodes.get("Principled BSDF")
         if not bsdf:
             continue
@@ -139,7 +161,28 @@ def apply_material(obj):
 
 
 def render_polish(scene, cam, focus_obj):
-    """微距景深（景深让画面像实拍而不是渲染图）；色调保持 Standard 以便看清真实颜色。"""
+    """接触阴影/AO + 微距景深，让叶腋有暗部、画面像实拍。"""
+    eevee = scene.eevee
+
+    def _set(target, name, value):
+        try:
+            setattr(target, name, value)
+        except Exception as exc:
+            print("EEVEE_WARN", name, value, exc, flush=True)
+
+    _set(eevee, "use_raytracing", True)
+    _set(eevee, "ray_tracing_method", "SCREEN")
+    _set(eevee.ray_tracing_options, "use_denoise", True)
+    _set(eevee.ray_tracing_options, "trace_max_roughness", 0.6)
+    _set(eevee, "use_fast_gi", True)
+    _set(eevee, "fast_gi_method", "AMBIENT_OCCLUSION_ONLY")
+    _set(eevee, "fast_gi_distance", 0.22)
+    _set(eevee, "fast_gi_quality", 0.6)
+    _set(eevee, "fast_gi_ray_count", 4)
+    _set(eevee, "fast_gi_step_count", 8)
+    _set(eevee, "use_shadows", True)
+    _set(eevee, "shadow_ray_count", 2)
+    _set(eevee, "shadow_step_count", 8)
     try:
         cam.data.dof.use_dof = True
         cam.data.dof.focus_object = focus_obj
@@ -151,8 +194,8 @@ def render_polish(scene, cam, focus_obj):
 def frame_and_finish(obj, path):
     apply_material(obj)
     points = V.mesh_world_points(obj, stride=2)
-    cam = V.add_camera(points, (0.78, -0.78, 0.42), lens=58.0, res=(1200, 1200),
-                       margin=1.16)
+    cam = V.add_camera(points, (0.74, -0.80, 0.34), lens=62.0, res=(1200, 1200),
+                       margin=1.10)
     scene = bpy.context.scene
     V.configure_eevee(scene, samples=96)
     render_polish(scene, cam, obj)
@@ -225,8 +268,13 @@ def build_disease_blends():
         R.reset_scene()
         setup_studio()
         R.set_atlas_quality(True)
-        # high_fidelity：薄壳密网格叶片 + 病斑逐顶点染色 + 病斑处轻微凹陷
-        obj, _stats = BD.build_disease(key, detail=2.0, high_fidelity=True)
+        # high_fidelity：薄壳密网格叶片；decals：病斑用带 alpha 的贴花贴在叶面上
+        lesion = os.path.join(ROOT, "assets", "blender", "rice_lesions",
+                              f"{key}.png")
+        obj, _stats = BD.build_disease(
+            key, detail=2.0, high_fidelity=True,
+            decals=os.path.isfile(lesion), lesion_texture=lesion,
+        )
         path = os.path.join(OUT, f"rice_disease_{key}.blend")
         size = frame_and_finish(obj, path)
         print("BLEND", "disease", key, size, flush=True)

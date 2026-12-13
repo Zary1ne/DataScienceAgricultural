@@ -1032,7 +1032,7 @@ def add_leaf_lesion(builder, leaf, t_center, side_t, radius_t, radius_side,
                 ss = side_t + (j / nv - 0.5) * 2.0 * radius_side * 0.90
                 point, _, _, _ = leaf.surface_point(
                     min(0.995, max(0.005, tt)),
-                    max(-0.94, min(0.94, ss)), 0.00016)
+                    max(-0.94, min(0.94, ss)), 0.00052)
                 index = builder.vertex(point, (1.0, 1.0, 1.0, 1.0))
                 builder.set_uv(index, j / nv, i / nu)
                 row.append(index)
@@ -1240,8 +1240,13 @@ def builder_to_object(builder: MeshBuilder, name: str, material_name=None,
     if TEXTURE_EXPORT and os.path.isfile(ATLAS_IMAGE):
         # 图集模式：所有材质槽重映射到同一张贴图，导出后前端只需一个材质
         uv_layer = mesh.uv_layers[0] if mesh.uv_layers else mesh.uv_layers.new(name="UVMap")
+        decal_path = getattr(builder, "lesion_texture", None)
+        decal_on = bool(getattr(builder, "use_decals", False)
+                        and decal_path and os.path.isfile(decal_path))
         for poly in mesh.polygons:
             slot = builder.face_materials[poly.index] if poly.index < len(builder.face_materials) else 0
+            if decal_on and slot == 5:
+                continue  # 病斑贴花保留自己的 0-1 UV
             u0, u1 = ATLAS_REGIONS.get(slot, ATLAS_REGIONS[0])
             for loop_index in poly.loop_indices:
                 vertex_index = mesh.loops[loop_index].vertex_index
@@ -1251,6 +1256,13 @@ def builder_to_object(builder: MeshBuilder, name: str, material_name=None,
         mesh.materials.append(material)
         for polygon in mesh.polygons:
             polygon.material_index = 0
+        if decal_on:
+            mesh.materials.append(_make_decal_material(
+                (material_name or name + "_Mat") + "_Lesion", decal_path))
+            for polygon in mesh.polygons:
+                slot = builder.face_materials[polygon.index] if polygon.index < len(builder.face_materials) else 0
+                if slot == 5:
+                    polygon.material_index = 1
     elif hq:
         materials = make_hq_plant_materials(
             material_name or name + "_Mat",

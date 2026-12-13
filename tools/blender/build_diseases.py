@@ -101,6 +101,11 @@ def add_halo_and_spot(builder, leaf, t, side, size_t, size_side, rng,
                       outer=C_BROWN, inner=C_GRAY):
     """Paint a chlorotic halo, brown rim and necrotic centre into the blade."""
     leaf.lesions.append((float(t), float(side), float(size_t), float(size_side)))
+    if getattr(builder, "use_decals", False):
+        # 贴花里已经画好黄晕/褐边/灰心，一个四边形贴上去即可
+        R.add_leaf_lesion(builder, leaf, t, side, size_t * 0.82, size_side * 0.92,
+                          C_HALO, C_HALO, segments=14, lift=0.00012)
+        return
     if leaf.grid_u and leaf.grid_v:
         R.paint_leaf_lesion(builder, leaf, t, side, size_t * 1.85, size_side * 1.45,
                             C_HALO, 0.30)
@@ -257,7 +262,8 @@ UP = Vector((0.0, 0.0, 1.0))
 
 
 def build_disease(key, detail=1.8, hq=False, base_overrides=None,
-                  post_process=None, high_fidelity=False):
+                  post_process=None, high_fidelity=False,
+                  decals=False, lesion_texture=None):
     cfg = R.make_config(**dict(BASE))
     cfg["detail"] = detail
     cfg["segments"] = cfg["segments"] + 2
@@ -266,6 +272,9 @@ def build_disease(key, detail=1.8, hq=False, base_overrides=None,
             cfg[name] = value
     cfg["rng"] = BASE["rng"] + list(DISEASES).index(key) * 13
     builder, leaves, stats = R.build_plant(cfg, high_fidelity=high_fidelity)
+    if decals and lesion_texture:
+        builder.use_decals = True
+        builder.lesion_texture = lesion_texture
     rng = random.Random(cfg["rng"] + 5)
 
     HANDLERS[key](builder, leaves, rng)
@@ -284,6 +293,14 @@ def build_disease(key, detail=1.8, hq=False, base_overrides=None,
         R.bend_builder(builder, 5.0, 0.30, azimuth=250.0)
     elif key == "blast":
         add_neck_lesion(builder, stats.get("stems", []), C_BROWN, 0.035)
+
+    if key in ("blast", "brown_spot", "insect"):
+        # 伴随症状：病叶叶尖先失水枯死
+        for leaf in leaves:
+            R.recolor_leaf(
+                builder, leaf,
+                lambda t, c: R.mix(c, C_DEAD, max(0.0, (t - 0.70)) / 0.30 * 0.85),
+            )
 
     if post_process:
         post_process(key, builder, leaves, rng)

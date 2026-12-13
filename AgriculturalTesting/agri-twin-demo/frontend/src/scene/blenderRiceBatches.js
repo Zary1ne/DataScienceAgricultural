@@ -234,7 +234,8 @@ export function createBlenderRiceBatches(
     MAX_PLANT_COUNT
   );
   clumpShadows.name = "RiceClumpShadows";
-  clumpShadows.count = MAX_PLANT_COUNT;
+  const shadowInstanceCount = plotOrdinal * PLANTS_PER_PLOT;
+  clumpShadows.count = shadowInstanceCount;
   clumpShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   clumpShadows.frustumCulled = false;
   root.add(clumpShadows);
@@ -523,7 +524,8 @@ export function createBlenderRiceBatches(
         `Global instance limit must be from 0 to ${MAX_PLANT_COUNT}`
       );
     }
-    // 实例区间按模型紧凑分配，总数由地块数量决定；该接口仅为兼容保留。
+    // 根影使用固定的地块槽位，不能绘制尚未写入的容量实例。
+    clumpShadows.count = Math.min(count, shadowInstanceCount);
   }
 
   function dispose() {

@@ -9,6 +9,7 @@ import {
   buildSnapshotFromSliders,
   buildSnapshotFromActual,
   shouldShowRain,
+  shouldShowSnow,
   computeWindStrength,
   SLIDER_RANGES,
   WEATHER_CODE_MAP,
@@ -183,18 +184,40 @@ test("buildSnapshotFromSliders rainfallCmPerSecond conversion: 0 mm/h → 0", ()
 
 // —— 视觉阈值 ——
 
-test("shouldShowRain triggers above 0.5 mm/h, not below", () => {
+test("shouldShowRain follows the rain weather label and light-rain threshold", () => {
   assert.equal(shouldShowRain(buildSnapshotFromKey("sunny")), false);
   assert.equal(shouldShowRain(buildSnapshotFromKey("rain")), true);  // 12 mm/h
+  assert.equal(shouldShowRain({ key: "rain", rain: 0 }), true);
   assert.equal(
     shouldShowRain(buildSnapshotFromSliders({ rain: 0 })),
     false
   );
   assert.equal(
-    shouldShowRain(buildSnapshotFromSliders({ rain: 0.51 })),
+    shouldShowRain(buildSnapshotFromSliders({ rain: 0.06 })),
     true
   );
   assert.equal(shouldShowRain(null), false);
+});
+
+test("shouldShowSnow requires cold precipitation and never overlaps rain", () => {
+  const snow = buildSnapshotFromSliders({ temperature: 1.5, rain: 0.6 });
+  assert.equal(shouldShowSnow(snow), true);
+  assert.equal(shouldShowRain(snow) && !shouldShowSnow(snow), false);
+
+  assert.equal(
+    shouldShowSnow(buildSnapshotFromSliders({ temperature: 2, rain: 0.51 })),
+    true
+  );
+  assert.equal(
+    shouldShowSnow(buildSnapshotFromSliders({ temperature: 2.1, rain: 12 })),
+    false
+  );
+  assert.equal(
+    shouldShowSnow(buildSnapshotFromSliders({ temperature: 0, rain: 0.5 })),
+    false
+  );
+  assert.equal(shouldShowSnow(buildSnapshotFromKey("rain")), false);
+  assert.equal(shouldShowSnow(null), false);
 });
 
 test("computeWindStrength returns non-zero baseline for calm, 1.0 for gale", () => {

@@ -18,7 +18,8 @@
     "test:soil": "node --test tests/soilProfiles.test.js",
     "test:plot-soil": "node --test tests/plotSoilModel.test.js",
     "test:hydrology": "node --test tests/hydrology.test.js",
-    "test:hydraulic": "node --test tests/hydrologySimulation.test.js"
+    "test:hydraulic": "node --test tests/hydrologySimulation.test.js",
+    "test:preview": "node --test tests/twinPreviewScenario.test.js"
   },
   "dependencies": {
     "dompurify": "^3.5.0",

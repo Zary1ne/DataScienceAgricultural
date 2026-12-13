@@ -6,8 +6,11 @@ import { createPaddyFieldScene } from "../scene/paddyFieldBuilder.js";
 import {
   ACTUAL_WEATHER_DEFAULTS,
   shouldShowRain,
+  shouldShowSnow,
   computeWindStrength,
 } from "../scene/weatherState.js";
+import { createSnowParticles } from "../scene/snowParticles.js";
+import { createSkyDome, resolveSkyCondition } from "../scene/skyDome.js";
 import { GLOBAL_PLOT_ID } from "../scene/farmComponents.js";
 
 const props = defineProps({
@@ -46,6 +49,7 @@ let starField = null;
 let selectionRing = null;
 let hoverRing = null;
 let clock = null;
+let skyDome = null;
 let weatherGroup = null;
 let rainStreaks = null;
 let windStreaks = null;
@@ -56,6 +60,7 @@ let windPositions = null;
 let rainUniforms = null;
 let rainLineCount = 0;
 let rainQualityScale = 1;
+let snowSystem = null;
 let renderPixelScale = 1;
 // 画质：基础 DPR（受设备像素比与上限约束）与低帧率自适应
 let renderDpr = 1;
@@ -467,6 +472,12 @@ function setupWeatherEffects() {
   rainLineCount = 180;
   weatherGroup.add(rainStreaks);
 
+  snowSystem = createSnowParticles({
+    halfWidth: weatherHalfWidth,
+    halfDepth: weatherHalfDepth,
+  });
+  weatherGroup.add(snowSystem.points);
+
   const wind = createWeatherStreaks(100, false);
   windStreaks = wind.lines;
   windGeometry = wind.geometry;
@@ -538,29 +549,43 @@ function setupStars() {
 function applyWeather() {
   if (!weatherGroup) return;
   // 视觉效果按 snapshot 数值阈值触发（交接文档 P1 要求）
-  const isRain = shouldShowRain(currentSnapshot);
+  const isSnow = shouldShowSnow(currentSnapshot);
+  const isRain = shouldShowRain(currentSnapshot) && !isSnow;
+  const isPrecipitation = isRain || isSnow;
   const windStrength = computeWindStrength(currentSnapshot); // 0~1
   const isCloudy = currentSnapshot.key === "cloudy" || currentSnapshot.light < 12000;
-  const isSunny = !isRain && !isCloudy && currentSnapshot.wind < 3;
+  const isSunny = !isPrecipitation && !isCloudy && currentSnapshot.wind < 3;
   const isWindy = windStrength > 0.5;
 
+  skyDome?.setCondition(resolveSkyCondition({
+    isSnow,
+    isRain,
+    isCloudy,
+    isWindy,
+  }));
+
   rainStreaks.visible = isRain;
+  if (snowSystem) snowSystem.points.visible = isSnow;
   windStreaks.visible = isWindy;
-  cloudGroup.visible = isCloudy || isRain || isWindy;
-  sunGroup.visible = isSunny;
-  cloudMaterial.opacity = isRain ? 0.97 : isCloudy ? 0.5 : 0.42;
-  cloudMaterial.color.setHex(isRain ? 0x586776 : isCloudy ? 0xd1dadd : 0xc5d3d8);
+  // SkyDome owns the sky, sun and three cloud layers. Keep the legacy
+  // camera-attached puffs hidden so they cannot double-render.
+  if (cloudGroup) cloudGroup.visible = false;
+  if (sunGroup) sunGroup.visible = false;
 
-  if (sunLight) sunLight.intensity = isSunny ? 2.15 : isRain ? 0.58 : isCloudy ? 1.75 : 1.2;
-  if (ambientLight) ambientLight.intensity = isSunny ? 0.98 : isRain ? 0.5 : isCloudy ? 0.8 : 0.68;
-  if (hemisphereLight) hemisphereLight.intensity = isSunny ? 1.05 : isRain ? 0.52 : isCloudy ? 0.88 : 0.72;
+  if (sunLight) sunLight.intensity = isSunny ? 1.95 : isSnow ? 1.0 : isRain ? 0.58 : isCloudy ? 1.7 : 1.2;
+  if (ambientLight) ambientLight.intensity = isSunny ? 1.16 : isSnow ? 0.68 : isRain ? 0.5 : isCloudy ? 1.02 : 0.68;
+  if (hemisphereLight) hemisphereLight.intensity = isSunny ? 1.28 : isSnow ? 0.72 : isRain ? 0.52 : isCloudy ? 1.18 : 0.72;
 
-  scene.background.setHex(isRain ? 0x233844 : isCloudy ? 0x7f9daf : isWindy ? 0x607f91 : 0x789ab3);
-  scene.fog.color.setHex(isRain ? 0x233844 : isCloudy ? 0x7894a4 : isWindy ? 0x587586 : 0x6f91a9);
-  scene.fog.near = isRain ? 34 : isCloudy ? 68 : 76;
-  scene.fog.far = isRain ? 270 : isCloudy ? 380 : 440;
+  scene.background.setHex(
+    isRain ? 0x172431 : isSnow ? 0x475762 : isCloudy ? 0x273440 : isWindy ? 0x263645 : 0x344c61
+  );
+  scene.fog.color.setHex(
+    isRain ? 0x172431 : isSnow ? 0x3a4954 : isCloudy ? 0x202c36 : isWindy ? 0x1b2b38 : 0x0a0e17
+  );
+  scene.fog.near = isRain ? 55 : isSnow ? 60 : isCloudy ? 70 : 80;
+  scene.fog.far = isRain ? 300 : isSnow ? 320 : isCloudy ? 340 : 380;
   if (starField) starField.visible = false;
-  if (!isRain && renderPixelScale !== 1) setRenderPixelScale(1);
+  if (!isPrecipitation && renderPixelScale !== 1) setRenderPixelScale(1);
 }
 
 function setRenderPixelScale(scale) {
@@ -610,6 +635,18 @@ function adjustRainQuality(fpsValue) {
 
 function updateWeatherEffects(t, dt) {
   if (rainUniforms) rainUniforms.uTime.value = t;
+  if (skyDome) {
+    skyDome.update(t, dt, {
+      wind: computeWindStrength(currentSnapshot),
+      cameraPosition: camera.position,
+    });
+  }
+  if (snowSystem?.points.visible) {
+    snowSystem.update({
+      time: t,
+      wind: computeWindStrength(currentSnapshot),
+    });
+  }
   if (computeWindStrength(currentSnapshot) > 0.5 && windPositions) {
     for (let i = 0; i < windPositions.length; i += 6) {
       windPositions[i] += dt * 12;
@@ -983,6 +1020,9 @@ function onPointerUp(e) {
         setSelected(null, { focusCamera: false });
       }
       if (farm.expandSelectedSoilLayers?.()) emit("soil-layers-change", true);
+      if (picked.plotId && picked.layer?.key) {
+        farm.highlightSelectedSoilLayer?.(picked.plotId, picked.layer.key);
+      }
       emit("soil-select", picked.layer || null);
     } else {
       const id = picked?.id || null;
@@ -991,7 +1031,7 @@ function onPointerUp(e) {
         farm.clearSoilPlotSelection?.();
         label.visible = false;
       } else {
-        setSelected(id);
+        setSelected(id, { focusCamera: false });
       }
       const meta = entry?.meta || null;
       const localPoint = picked?.point && entry?.group
@@ -1362,6 +1402,8 @@ defineExpose({
   getGlobalDeviceRotation: (type, x, z, fallback = 0) =>
     farm?.getGlobalDeviceRotation?.(type, x, z, fallback) ?? fallback,
   selectSoilPlot: (plotId) => farm?.selectSoilPlot?.(plotId) || false,
+  highlightSoilLayer: (plotId, layerKey) =>
+    farm?.highlightSelectedSoilLayer?.(plotId, layerKey) || false,
   clearSoilPlotSelection: () => farm?.clearSoilPlotSelection?.(),
   adjustSoilInspectionScale: (factor) => farm?.adjustSelectedSoilScale?.(factor) || false,
   resetSoilInspectionScale: () => farm?.resetSelectedSoilScale?.() || false,
@@ -1478,7 +1520,7 @@ onMounted(() => {
   // P4 性能优化：彻底关阴影（稻田大面积阴影计算极贵）
   renderer.shadowMap.enabled = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.24;
+  renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.style.display = "block";
   el.appendChild(renderer.domElement);
@@ -1502,6 +1544,8 @@ onMounted(() => {
   scene.add(rim2);
 
   clock = new THREE.Clock();
+  skyDome = createSkyDome();
+  scene.add(skyDome.mesh);
   setupRings();
   setupWeatherEffects();
   setupStars();
@@ -1689,6 +1733,11 @@ onBeforeUnmount(() => {
     alertHighlightGroup = null;
   }
   if (farm) farm.dispose();
+  if (skyDome) {
+    scene.remove(skyDome.mesh);
+    skyDome.dispose();
+    skyDome = null;
+  }
   if (weatherGroup) disposeGroupResources(weatherGroup);
   if (cloudGroup) disposeGroupResources(cloudGroup);
   if (sunGroup) disposeGroupResources(sunGroup);

@@ -51,6 +51,58 @@ test("GLB batches allocate instances to the selected stage model", () => {
   }
 });
 
+test("clump shadows only draw instances backed by real plots", () => {
+  const modelSet = makeModelSet(["tillering"]);
+  const states = {
+    "Plain-R01-C01": {
+      params: { growthStage: "tillering", healthPct: 100 },
+      physiologicalProgress: 45,
+      stressed: false,
+      stressReason: null,
+    },
+  };
+  const batches = createBlenderRiceBatches(states, makeRegion(), null, modelSet);
+  try {
+    const shadows = batches.root.getObjectByName("RiceClumpShadows");
+    assert.equal(shadows.count, 140);
+
+    const matrix = new THREE.Matrix4();
+    const position = new THREE.Vector3();
+    for (let index = 0; index < shadows.count; index += 1) {
+      shadows.getMatrixAt(index, matrix);
+      position.setFromMatrixPosition(matrix);
+      assert.ok(Number.isFinite(position.x));
+      assert.ok(Number.isFinite(position.z));
+      assert.ok(position.y > 0, `shadow ${index} should sit above the field`);
+    }
+
+    batches.setGlobalInstanceLimit(7000);
+    assert.equal(shadows.count, 140);
+
+    const secondCell = {
+      ...makeRegion()[0].cells[0],
+      id: "Plain-R01-C02",
+      centerXZ: { x: 11, z: 0 },
+    };
+    const twoPlotBatches = createBlenderRiceBatches(
+      { ...states, [secondCell.id]: states["Plain-R01-C01"] },
+      [{ ...makeRegion()[0], cells: [makeRegion()[0].cells[0], secondCell] }],
+      null,
+      modelSet
+    );
+    try {
+      assert.equal(
+        twoPlotBatches.root.getObjectByName("RiceClumpShadows").count,
+        280
+      );
+    } finally {
+      twoPlotBatches.dispose();
+    }
+  } finally {
+    batches.dispose();
+  }
+});
+
 test("a stressed plot re-allocates to the matching environment model", () => {
   const modelSet = makeModelSet(["tillering", "drought"]);
   const states = {

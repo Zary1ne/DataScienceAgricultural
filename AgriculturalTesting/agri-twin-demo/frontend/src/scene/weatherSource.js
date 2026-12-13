@@ -95,6 +95,47 @@ function localNowIso() {
 }
 
 /**
+ * Open-Meteo 的 current 数据没有逐小时降水概率，短时雨量也容易接近 0。
+ * 用当前小时数据补齐概率和这一小时内的降水量，供主界面展示。
+ */
+export function applyCurrentHourPrecipitation(raw = {}) {
+  const current = raw.current || {};
+  const hourly = raw.hourly || {};
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+  const currentTime = String(current.time || "");
+  const currentHourKey = currentTime.slice(0, 13);
+  let index = currentHourKey
+    ? times.findIndex((time) => String(time).slice(0, 13) === currentHourKey)
+    : -1;
+  if (index < 0) {
+    index = times.findIndex((time) => String(time) >= currentTime);
+  }
+
+  if (index >= 0) {
+    const hourlyProbability = Number(hourly.precipitation_probability?.[index]);
+    if (Number.isFinite(hourlyProbability)) {
+      current.precipitation_probability = hourlyProbability;
+    }
+    const hourlyPrecipitation = Number(hourly.precipitation?.[index]);
+    if (Number.isFinite(hourlyPrecipitation)) {
+      const instantaneous = Number(current.precipitation);
+      current.precipitation = Number.isFinite(instantaneous)
+        ? Math.max(instantaneous, hourlyPrecipitation)
+        : hourlyPrecipitation;
+    }
+  }
+
+  if (!Number.isFinite(Number(current.precipitation_probability))) {
+    const dailyProbability = Number(raw.daily?.precipitation_probability_max?.[0]);
+    if (Number.isFinite(dailyProbability)) {
+      current.precipitation_probability = dailyProbability;
+    }
+  }
+
+  return { ...raw, current };
+}
+
+/**
  * 把 wttr.in 的 j1 响应归一化成 Open-Meteo 结构
  * 返回 { current, daily, hourly }，字段名与 Open-Meteo 完全一致
  */
@@ -147,6 +188,7 @@ function normalizeWttr(data) {
     apparent_temperature: [],
     weather_code: [],
     precipitation_probability: [],
+    precipitation: [],
     relative_humidity_2m: [],
     wind_speed_10m: [],
     wind_direction_10m: [],
@@ -159,6 +201,7 @@ function normalizeWttr(data) {
       hourly.apparent_temperature.push(Number(slot.FeelsLikeC));
       hourly.weather_code.push(wwToWmo(slot.weatherCode, slot.precipMM, slot.cloudcover));
       hourly.precipitation_probability.push(Number(slot.chanceofrain) || 0);
+      hourly.precipitation.push(Number(slot.precipMM) || 0);
       hourly.relative_humidity_2m.push(Number(slot.humidity));
       hourly.wind_speed_10m.push(Number(slot.windspeedKmph));
       hourly.wind_direction_10m.push(Number(slot.winddirDegree));
@@ -229,6 +272,7 @@ async function fetchFromOpenMeteo(lat, lon) {
       'apparent_temperature',
       'weather_code',
       'precipitation_probability',
+      'precipitation',
       'relative_humidity_2m',
       'wind_speed_10m',
       'wind_direction_10m',
@@ -275,7 +319,7 @@ export async function fetchActualWeatherSnapshot(options = {}) {
 
   for (const source of sources) {
     try {
-      const raw = await source.load(lat, lon);
+      const raw = applyCurrentHourPrecipitation(await source.load(lat, lon));
       const current = raw.current;
       // 必要字段缺失 → 视为该源失败，继续降级
       if (!Number.isFinite(Number(current?.temperature_2m))) {

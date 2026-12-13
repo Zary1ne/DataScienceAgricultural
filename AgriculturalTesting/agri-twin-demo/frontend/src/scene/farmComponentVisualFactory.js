@@ -24,6 +24,63 @@ function addMesh(parent, geometry, color, position, options = {}) {
   return mesh;
 }
 
+const WATER_FLOW_VERTEX = `
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const WATER_FLOW_FRAGMENT = `
+  uniform float uTime;
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  void main() {
+    float crossWave = sin(vUv.x * 18.0 + uTime * 2.4) * 0.5;
+    float streak = sin(vUv.y * 34.0 - uTime * 12.0 + crossWave * 1.8) * 0.5 + 0.5;
+    float ends = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.9, 1.0, vUv.y));
+    vec3 color = uColor * (0.7 + streak * 0.45);
+    float alpha = uOpacity * (0.5 + streak * 0.38) * ends;
+    gl_FragColor = vec4(color, alpha);
+  }
+`;
+
+function createWaterFlowMaterial(color, opacity) {
+  const uniforms = {
+    uTime: { value: 0 },
+    uColor: { value: new THREE.Color(color) },
+    uOpacity: { value: opacity },
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: WATER_FLOW_VERTEX,
+    fragmentShader: WATER_FLOW_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  material.userData.waterFlowUniforms = uniforms;
+  return material;
+}
+
+function addAnimatedWaterJet(group, geometry, position, color = 0x5cc8ff, opacity = 0.72) {
+  const material = createWaterFlowMaterial(color, opacity);
+  const jet = new THREE.Mesh(geometry, material);
+  jet.position.set(position.x, position.y, position.z);
+  jet.visible = false;
+  jet.userData.keepMaterialState = true;
+  jet.userData.waterFlowMaterial = material;
+  group.add(jet);
+  group.userData.waterFlowMaterials ||= [];
+  group.userData.waterFlowMaterials.push(material);
+  return jet;
+}
+
 function createIrrigationModel(group) {
   addMesh(
     group,
@@ -486,19 +543,11 @@ function createDrainageModel(group) {
       { x: side * 0.62, y: 0.29, z: 0.08 }
     );
     // 蓝色水流（仅开启时可见）
-    const jet = new THREE.Mesh(
+    const jet = addAnimatedWaterJet(
+      group,
       new THREE.CylinderGeometry(0.022, 0.05, 0.2, 8),
-      new THREE.MeshBasicMaterial({
-        color: 0x5cc8ff,
-        transparent: true,
-        opacity: 0.62,
-        depthWrite: false,
-      })
+      { x: side * 0.62, y: 0.13, z: 0.08 },
     );
-    jet.position.set(side * 0.62, 0.13, 0.08);
-    jet.visible = false;
-    jet.userData.keepMaterialState = true;
-    group.add(jet);
     jets.push(jet);
   });
   group.userData.drainageJets = jets;
@@ -576,19 +625,13 @@ function createDrainageStationModel(group) {
     addMesh(group, new THREE.CylinderGeometry(0.15, 0.15, 0.42, 10), TRIM, { x: 1.95, y: 0.35, z: pz });
 
     // 蓝色排水瀑布（仅开启时可见）
-    const jet = new THREE.Mesh(
+    const jet = addAnimatedWaterJet(
+      group,
       new THREE.CylinderGeometry(0.13, 0.05, 0.36, 10),
-      new THREE.MeshBasicMaterial({
-        color: 0x5cc8ff,
-        transparent: true,
-        opacity: 0.68,
-        depthWrite: false,
-      })
+      { x: 1.95, y: 0.06, z: pz },
+      undefined,
+      0.76,
     );
-    jet.position.set(1.95, 0.06, pz);
-    jet.visible = false;
-    jet.userData.keepMaterialState = true;
-    group.add(jet);
     jets.push(jet);
   });
   group.userData.drainageJets = jets;
@@ -680,19 +723,12 @@ function createIrrigationStationModel(group) {
     addMesh(group, new THREE.CylinderGeometry(0.13, 0.09, 0.34, 9), TRIM, { x: -2.02, y: 0.36, z: pz });
     addMesh(group, new THREE.BoxGeometry(0.1, 0.36, 0.1), BODY_DARK, { x: -1.72, y: 0.2, z: pz });
 
-    const jet = new THREE.Mesh(
+    const jet = addAnimatedWaterJet(
+      group,
       new THREE.CylinderGeometry(0.11, 0.035, 0.42, 9),
-      new THREE.MeshBasicMaterial({
-        color: WATER,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-      })
+      { x: -2.02, y: 0.12, z: pz },
+      WATER,
     );
-    jet.position.set(-2.02, 0.12, pz);
-    jet.visible = false;
-    jet.userData.keepMaterialState = true;
-    group.add(jet);
     jets.push(jet);
 
     const rotor = new THREE.Group();

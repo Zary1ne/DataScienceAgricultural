@@ -108,9 +108,44 @@ def add_ground(color=(0.045, 0.055, 0.040), size=3.0):
     bpy.context.scene.collection.objects.link(obj)
     mat = bpy.data.materials.new("PreviewGroundMat")
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (color[0], color[1], color[2], 1.0)
+    nodes = mat.node_tree.nodes
+    links = mat.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
     bsdf.inputs["Roughness"].default_value = 0.95
+
+    # 土壤微起伏与深浅斑驳：避免地面像一块纯色板
+    coords = nodes.new("ShaderNodeTexCoord")
+    coords.location = (-620, 0)
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.location = (-440, 120)
+    noise.inputs["Scale"].default_value = 55.0
+    noise.inputs["Detail"].default_value = 8.0
+    noise.inputs["Roughness"].default_value = 0.62
+    links.new(coords.outputs["Object"], noise.inputs["Vector"])
+
+    mottle_ramp = nodes.new("ShaderNodeValToRGB")
+    mottle_ramp.location = (-260, 300)
+    mottle_ramp.color_ramp.elements[0].position = 0.25
+    mottle_ramp.color_ramp.elements[0].color = (0.72, 0.70, 0.64, 1.0)
+    mottle_ramp.color_ramp.elements[1].position = 0.78
+    mottle_ramp.color_ramp.elements[1].color = (1.30, 1.26, 1.16, 1.0)
+    links.new(noise.outputs["Fac"], mottle_ramp.inputs["Fac"])
+
+    mottle = nodes.new("ShaderNodeMixRGB")
+    mottle.location = (-260, 240)
+    mottle.blend_type = "MULTIPLY"
+    mottle.inputs["Fac"].default_value = 1.0
+    mottle.inputs["Color1"].default_value = (color[0], color[1], color[2], 1.0)
+    links.new(mottle_ramp.outputs["Color"], mottle.inputs["Color2"])
+    links.new(mottle.outputs["Color"], bsdf.inputs["Base Color"])
+
+    bump = nodes.new("ShaderNodeBump")
+    bump.location = (-260, -80)
+    bump.inputs["Strength"].default_value = 0.32
+    bump.inputs["Distance"].default_value = 0.012
+    links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+
     mesh.materials.append(mat)
     obj.location = (0.0, 0.0, -0.002)
     return obj

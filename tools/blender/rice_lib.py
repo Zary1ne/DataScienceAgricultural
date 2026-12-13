@@ -293,8 +293,11 @@ class MeshBuilder:
 # leaf geometry
 # --------------------------------------------------------------------------- #
 def leaf_path(base, azimuth, length, alpha0_deg, droop_deg, segments,
-              bend_deg=0.0, bend_power=1.4):
-    """Arc of a leaf blade: starts at alpha0 above horizontal, ends drooping."""
+              bend_deg=0.0, bend_power=1.4, tip_droop_deg=0.0):
+    """Arc of a leaf blade: starts at alpha0 above horizontal, ends drooping.
+
+    ``tip_droop_deg`` 只在叶尖段额外加大下垂角，用来表现病叶/受旱叶的蔫垂。
+    """
     azimuth = math.radians(azimuth)
     alpha0 = math.radians(alpha0_deg)
     droop = math.radians(droop_deg)
@@ -305,6 +308,10 @@ def leaf_path(base, azimuth, length, alpha0_deg, droop_deg, segments,
     for i in range(1, segments + 1):
         t = i / segments
         angle = alpha0 - (alpha0 + droop) * (t ** bend_power)
+        if tip_droop_deg:
+            angle -= math.radians(tip_droop_deg) * smoothstep(0.22, 1.0, t)
+        # 超过 -86° 叶片会翻到自身背面，截断避免横截面法线翻转
+        angle = max(angle, math.radians(-86.0))
         az = azimuth + bend * (t ** 1.6)
         direction = Vector((math.cos(angle) * math.cos(az),
                             math.cos(angle) * math.sin(az),
@@ -324,18 +331,30 @@ def leaf_width_factor(t: float) -> float:
     return max(0.0, base * taper)
 
 
+def _leaf_section(side_t: float, half: float, fold: float, curl_t: float):
+    """叶片横截面：返回 (横向偏移, 沿法线高度)。
+
+    curl_t 随叶尖增大时，叶缘一边上抬一边内收，形成失水卷筒的形态。
+    """
+    ridge = 0.40 * half * math.exp(-((side_t / 0.10) ** 2))
+    edge = 0.10 * half * (abs(side_t) ** 8)
+    height = (fold + curl_t) * half * (side_t * side_t) + ridge - edge
+    lateral = side_t * half * (1.0 - 0.30 * curl_t * min(1.0, side_t * side_t))
+    return lateral, height
+
+
 class LeafRecord:
     """Everything a symptom generator needs to paint on a leaf."""
 
     __slots__ = ("points", "azimuth", "width", "tiller", "index", "length",
                  "fold", "color_base", "color_tip", "segs", "vstart", "vend",
                  "sides", "normals", "grid_u", "grid_v", "front_start",
-                 "back_start", "lesions")
+                 "back_start", "lesions", "curl")
 
     def __init__(self, points, azimuth, width, tiller, index, length, fold,
                  color_base, color_tip, segs, vstart=0, vend=0,
                  sides=None, normals=None, grid_u=0, grid_v=0,
-                 front_start=0, back_start=0):
+                 front_start=0, back_start=0, curl=0.0):
         self.points = points
         self.azimuth = azimuth
         self.width = width
@@ -354,6 +373,7 @@ class LeafRecord:
         self.grid_v = grid_v
         self.front_start = front_start
         self.back_start = back_start
+        self.curl = curl
         self.lesions = []
 
     def frame(self, t: float):
@@ -385,20 +405,23 @@ class LeafRecord:
     def surface_point(self, t: float, side_t: float, lift: float = 0.0):
         center, side, normal, half = self.frame(t)
         # match the thin-shell grid: parabolic arc + midrib ridge - edge curl
-        ridge = 0.40 * half * math.exp(-((side_t / 0.10) ** 2))
-        curl = 0.10 * half * (abs(side_t) ** 8)
-        height = self.fold * half * (side_t * side_t) + ridge - curl
-        point = center + side * (side_t * half) + normal * (height + lift)
+        curl_t = self.curl * smoothstep(0.18, 1.0, t)
+        lateral, height = _leaf_section(side_t, half, self.fold, curl_t)
+        point = center + side * lateral + normal * (height + lift)
         return point, side, normal, half
 
 
 def add_leaf_hq(builder: MeshBuilder, base, azimuth, length, width, alpha0,
                 droop, segments, color_base, color_tip, fold=0.28,
                 bend=0.0, roll=12.0, across=11, thickness=0.00012,
-                shade_fn=None):
-    """Continuous, closed, thin-shell leaf: shared u×v grid + arc section."""
+                shade_fn=None, curl=0.0, tip_droop=0.0):
+    """Continuous, closed, thin-shell leaf: shared u×v grid + arc section.
+
+    ``curl`` 让叶缘随叶尖抬起并内收（失水卷曲），``tip_droop`` 让叶尖额外下垂。
+    """
     vstart = len(builder.verts)
-    points = leaf_path(base, azimuth, length, alpha0, droop, segments, bend)
+    points = leaf_path(base, azimuth, length, alpha0, droop, segments, bend,
+                       tip_droop_deg=tip_droop)
     az = math.radians(azimuth)
     side0 = Vector((-math.sin(az), math.cos(az), 0.0))
     frames_side = []
@@ -432,12 +455,11 @@ def add_leaf_hq(builder: MeshBuilder, base, azimuth, length, width, alpha0,
     for u in range(u_count):
         t = u / segments
         half = width * leaf_width_factor(t) * 0.5
+        curl_t = curl * smoothstep(0.18, 1.0, t)
         for v in range(v_count):
             side_t = -1.0 + 2.0 * v / (v_count - 1)
-            ridge = 0.40 * half * math.exp(-((side_t / 0.10) ** 2))
-            curl = 0.10 * half * (abs(side_t) ** 8)
-            height = fold * half * (side_t * side_t) + ridge - curl
-            point = (points[u] + frames_side[u] * (side_t * half) +
+            lateral, height = _leaf_section(side_t, half, fold, curl_t)
+            point = (points[u] + frames_side[u] * lateral +
                      frames_normal[u] * (height + thickness))
             color = mix(color_base, color_tip, t ** 1.3)
             color = shade(color, 0.88 + 0.12 * (1.0 - abs(side_t)))
@@ -453,12 +475,11 @@ def add_leaf_hq(builder: MeshBuilder, base, azimuth, length, width, alpha0,
     for u in range(u_count):
         t = u / segments
         half = width * leaf_width_factor(t) * 0.5
+        curl_t = curl * smoothstep(0.18, 1.0, t)
         for v in range(v_count):
             side_t = -1.0 + 2.0 * v / (v_count - 1)
-            ridge = 0.40 * half * math.exp(-((side_t / 0.10) ** 2))
-            curl = 0.10 * half * (abs(side_t) ** 8)
-            height = fold * half * (side_t * side_t) + ridge - curl
-            point = (points[u] + frames_side[u] * (side_t * half) +
+            lateral, height = _leaf_section(side_t, half, fold, curl_t)
+            point = (points[u] + frames_side[u] * lateral +
                      frames_normal[u] * (height - thickness))
             color = mix(color_base, color_tip, t ** 1.3)
             color = shade(color, 0.80 + 0.10 * (1.0 - abs(side_t)))
@@ -494,19 +515,20 @@ def add_leaf_hq(builder: MeshBuilder, base, azimuth, length, width, alpha0,
     return LeafRecord(points, azimuth, width, -1, -1, length, fold,
                       color_base, color_tip, segments, vstart, len(builder.verts),
                       frames_side, frames_normal, u_count, v_count,
-                      front_start, back_start)
+                      front_start, back_start, curl=curl)
 
 
 def add_leaf(builder: MeshBuilder, base, azimuth, length, width, alpha0,
              droop, segments, color_base, color_tip, fold=0.30,
-             bend=0.0, roll=22.0, shade_fn=None):
+             bend=0.0, roll=22.0, shade_fn=None, curl=0.0, tip_droop=0.0):
     """Build one leaf blade as two ribbon strips (left + right of the midrib).
 
     ``roll`` twists the blade around its own axis so the flat face catches light
     instead of always being seen edge-on.
     """
     vstart = len(builder.verts)
-    points = leaf_path(base, azimuth, length, alpha0, droop, segments, bend)
+    points = leaf_path(base, azimuth, length, alpha0, droop, segments, bend,
+                       tip_droop_deg=tip_droop)
     az = math.radians(azimuth)
     side0 = Vector((-math.sin(az), math.cos(az), 0.0))
     frame_sides = []
@@ -542,12 +564,14 @@ def add_leaf(builder: MeshBuilder, base, azimuth, length, width, alpha0,
             c1 = shade_fn(c1, t1, 0.0)
         edge_c0 = shade(c0, 0.9)
         edge_c1 = shade(c1, 0.9)
+        curl0 = fold + curl * smoothstep(0.18, 1.0, t0)
+        curl1 = fold + curl * smoothstep(0.18, 1.0, t1)
         mid0 = p0 + normal_a * (w0 * 0.08)
         mid1 = p1 + normal_b * (w1 * 0.08)
-        edge_r0 = p0 + side_a * w0 + normal_a * (fold * w0 * 1.6)
-        edge_r1 = p1 + side_b * w1 + normal_b * (fold * w1 * 1.6)
-        edge_l0 = p0 - side_a * w0 + normal_a * (fold * w0 * 1.6)
-        edge_l1 = p1 - side_b * w1 + normal_b * (fold * w1 * 1.6)
+        edge_r0 = p0 + side_a * w0 + normal_a * (curl0 * w0 * 1.6)
+        edge_r1 = p1 + side_b * w1 + normal_b * (curl1 * w1 * 1.6)
+        edge_l0 = p0 - side_a * w0 + normal_a * (curl0 * w0 * 1.6)
+        edge_l1 = p1 - side_b * w1 + normal_b * (curl1 * w1 * 1.6)
         builder.quad(mid0, edge_r0, edge_r1, mid1,
                      c0, edge_c0, edge_c1, c1,
                      uvs=((t0, 0.5), (t0, 0.02), (t1, 0.02), (t1, 0.5)))
@@ -558,7 +582,7 @@ def add_leaf(builder: MeshBuilder, base, azimuth, length, width, alpha0,
     frame_normals.append(normal_b)
     return LeafRecord(points, azimuth, width, -1, -1, length, fold,
                       color_base, color_tip, segments, vstart, len(builder.verts),
-                      frame_sides, frame_normals)
+                      frame_sides, frame_normals, curl=curl)
 
 
 # --------------------------------------------------------------------------- #
@@ -690,6 +714,8 @@ def build_plant(cfg, builder=None, card_mode=False, high_fidelity=False):
 
         # leaves spiral around the tiller, lower ones flatter, upper ones upright
         leaf_count = cfg["leaf_count"]
+        plant_curl = cfg.get("leaf_curl", 0.0)
+        plant_tip_droop = cfg.get("leaf_tip_droop", 0.0)
         for index in range(leaf_count):
             if leaf_count == 1:
                 t_node = 0.80
@@ -703,23 +729,36 @@ def build_plant(cfg, builder=None, card_mode=False, high_fidelity=False):
             alpha = cfg["leaf_alpha"] * lerp(0.72, 1.12, rank)
             droop = cfg["leaf_droop"] * lerp(1.05, 0.55, rank)
             width = cfg["leaf_width"] * rng.uniform(0.92, 1.08)
+            # 病/旱最先表现在下层老叶：卷曲和蔫垂都从低叶开始更重
+            curl = plant_curl * lerp(1.18, 0.78, rank)
+            tip_droop = plant_tip_droop * lerp(1.22, 0.70, rank)
+            # 每片叶略有明暗/黄绿差异，避免整株一个颜色（塑料感的主要来源）
+            jitter = 0.93 + 0.14 * (((tiller * 5 + index * 3 + 2) % 7) / 6.0)
+            leaf_base = shade(
+                mix(colors["leaf_base"], hex_lin("#87903f"), 0.16 * (1.0 - rank)),
+                jitter)
+            leaf_tip = shade(
+                mix(colors["leaf_tip"], hex_lin("#a8a24e"), 0.12 * (1.0 - rank)),
+                jitter)
             builder.current_material = 0
             if high_fidelity:
                 leaf = add_leaf_hq(
                     builder, attach, leaf_az, length, width, alpha, droop,
-                    max(56, segments), colors["leaf_base"], colors["leaf_tip"],
+                    max(56, segments), leaf_base, leaf_tip,
                     fold=cfg["leaf_fold"], bend=cfg["leaf_bend"],
                     roll=cfg.get("leaf_roll", 12.0) * rng.uniform(0.7, 1.2),
                     across=17, thickness=0.00012,
                     shade_fn=lambda c, t, _s: shade(c, 0.88 + 0.12 * (1.0 - t)),
+                    curl=curl, tip_droop=tip_droop,
                 )
             else:
                 leaf = add_leaf(
                     builder, attach, leaf_az, length, width, alpha, droop,
-                    segments, colors["leaf_base"], colors["leaf_tip"],
+                    segments, leaf_base, leaf_tip,
                     fold=cfg["leaf_fold"], bend=cfg["leaf_bend"],
                     roll=cfg.get("leaf_roll", 12.0) * rng.uniform(0.7, 1.2),
                     shade_fn=lambda c, t, _s: shade(c, 0.88 + 0.12 * (1.0 - t)),
+                    curl=curl, tip_droop=tip_droop,
                 )
             leaf.tiller = tiller
             leaf.index = index
@@ -924,6 +963,23 @@ def _add_seed(builder, seed_cfg, colors, rng, detail):
 # --------------------------------------------------------------------------- #
 def recolor_leaf(builder, leaf, fn):
     """Repaint one leaf; fn(t, current_rgba) -> rgba."""
+    if leaf.grid_u and leaf.grid_v and leaf.front_start > 0:
+        # 高模薄壳：按 u×v 网格定位叶位，否则会把整片叶误当成叶尖
+        u_count, v_count = leaf.grid_u, leaf.grid_v
+        for layer in (leaf.front_start, leaf.back_start):
+            if layer <= 0:
+                continue
+            for u in range(u_count):
+                t = u / max(1, u_count - 1)
+                for v in range(v_count):
+                    index = layer + u * v_count + v
+                    if index >= len(builder.colors):
+                        continue
+                    current = builder.colors[index]
+                    mixed = fn(t, current)
+                    builder.colors[index] = (mixed[0], mixed[1], mixed[2],
+                                             max(current[3], 0.22))
+        return
     segs = max(1, leaf.segs)
     for i in range(leaf.vstart, min(leaf.vend, len(builder.colors))):
         seg = (i - leaf.vstart) // 8

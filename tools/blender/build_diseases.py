@@ -263,7 +263,7 @@ UP = Vector((0.0, 0.0, 1.0))
 
 def build_disease(key, detail=1.8, hq=False, base_overrides=None,
                   post_process=None, high_fidelity=False,
-                  decals=False, lesion_texture=None):
+                  decals=False, lesion_texture=None, rng_seed=None):
     cfg = R.make_config(**dict(BASE))
     cfg["detail"] = detail
     cfg["segments"] = cfg["segments"] + 2
@@ -271,6 +271,8 @@ def build_disease(key, detail=1.8, hq=False, base_overrides=None,
         for name, value in base_overrides.items():
             cfg[name] = value
     cfg["rng"] = BASE["rng"] + list(DISEASES).index(key) * 13
+    if rng_seed is not None:
+        cfg["rng"] = rng_seed
     builder, leaves, stats = R.build_plant(cfg, high_fidelity=high_fidelity)
     if decals and lesion_texture:
         builder.use_decals = True

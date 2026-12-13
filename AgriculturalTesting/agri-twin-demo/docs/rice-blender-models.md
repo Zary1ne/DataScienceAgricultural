@@ -209,3 +209,33 @@ Copy-Item assets\blender\rice_stages\rice_*.glb `
 - 稻穗 billboard 在 42m 下约 7px 高，能看到实心金色穗形，但不会出现照片级谷粒细节；18–30m 建议选中地块切 `*_near` 3D 穗。
 - 病害模型的病斑是几何贴片 + 顶点色，不依赖贴图；导入其他引擎时需保留 `COLOR_0`。
 - 病害模型不参与孪生平台业务，仅作为独立的 Blender 资产交付。
+
+## 6. 展示用 .blend（汇报 / 答辩）
+
+`assets/blender/showcase/` 里的 40 个 `.blend` 是专门给演示用的，打开即可旋转或直接渲染：
+
+| 文件 | 数量 | 说明 |
+| --- | --- | --- |
+| `rice_stage_<stage>.blend` | 7 | 生育期单株近景，1200×1200，62mm 微距取景 |
+| `rice_stress_<key>.blend` | 6 | 环境胁迫单株 |
+| `rice_disease_<key>.blend` | 7 | 病害单株，病斑用带 alpha 的贴花贴在叶面上 |
+| `<以上同名>_clump.blend` | 20 | 5 株成丛，低机位 58mm，背景无缝渐变，适合当"田间实拍"版 |
+
+每个文件都已打包贴图（`bpy.ops.file.pack_all()`），换电脑不会丢图；文件里保留了相机、太阳光、补光、HDRI 环境光与 EEVEE 接触阴影/景深设置，打开后直接 `F12` 即可出图。对象自定义属性里带 `stage` / `stress` / `disease` 与中文名，便于脚本批量调用。
+
+病/旱/虫害的植株在建模时就做了**叶尖额外下垂 + 叶缘卷曲**（下层老叶更重），所以叶片形态会随病害一起变形，而不只是换颜色。
+
+重新生成：
+
+```powershell
+# 全部 40 个文件（约 1 分钟）
+& $blender -b -P D:\AgriculturalTest\tools\blender\build_showcase_blend.py
+
+# 只重建病害；只重建某一个；跳过成丛
+$env:SHOWCASE_ONLY="disease"
+$env:SHOWCASE_KEYS="blast,brown_spot"
+$env:SHOWCASE_CLUMP="0"
+```
+
+> `assets/` 在 `.gitignore` 中，`.blend` 不进仓库；换机器时用上面的命令重新生成即可。
+

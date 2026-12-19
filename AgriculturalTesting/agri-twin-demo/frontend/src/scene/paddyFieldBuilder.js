@@ -22,6 +22,11 @@ import {
 import { ZERO_COMPONENT_EFFECTS } from "./farmComponentRates.js";
 import { GLOBAL_PLOT_ID } from "./farmComponents.js";
 import { getSoilRegionProfile } from "./soilProfiles.js";
+import {
+  getSoilGlbModelConfig,
+  instantiateSoilGlbLayers,
+  loadSoilDetailSource,
+} from "./soilModelLoader.js";
 import { applyHydraulicHumidityFeedback } from "./plotSimulation.js";
 import { buildHydrologyNetwork } from "./hydrology.js";
 import { createHydraulicSystem } from "./hydrologySimulation.js";
@@ -1278,7 +1283,7 @@ function createGrassTexture(repeatX = 18, repeatY = 10) {
 }
 
 function createSoilTexture(baseColor, fleckColors, fleckCount, seed = 1) {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -1300,9 +1305,326 @@ function createSoilTexture(baseColor, fleckColors, fleckCount, seed = 1) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(4, 2);
+  texture.repeat.set(3, 2);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   return texture;
+}
+
+function hashSoilSeed(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function soilRandom(seed) {
+  let value = seed >>> 0;
+  return () => {
+    value += 0x6d2b79f5;
+    let next = value;
+    next = Math.imul(next ^ (next >>> 15), next | 1);
+    next ^= next + Math.imul(next ^ (next >>> 7), next | 61);
+    return ((next ^ (next >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hexToRgb(color) {
+  const normalized = String(color || '#777777').replace('#', '');
+  const numeric = Number.parseInt(
+    normalized.length === 3
+      ? normalized.split('').map((part) => part + part).join('')
+      : normalized,
+    16,
+  );
+  return [
+    (numeric >> 16) & 255,
+    (numeric >> 8) & 255,
+    numeric & 255,
+  ];
+}
+
+function rgbaColor(rgb, alpha) {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+function drawSoilWrapped(size, x, y, radius, draw, wrapY = true) {
+  const yStart = wrapY ? -1 : 0;
+  const yEnd = wrapY ? 1 : 0;
+  for (let offsetY = yStart; offsetY <= yEnd; offsetY += 1) {
+    for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+      const drawX = x + offsetX * size;
+      const drawY = y + offsetY * size;
+      if (
+        drawX + radius < 0 ||
+        drawX - radius > size ||
+        drawY + radius < 0 ||
+        drawY - radius > size
+      ) {
+        continue;
+      }
+      draw(drawX, drawY);
+    }
+  }
+}
+
+function resolveSoilTextureStyle(layer, index, totalLayers) {
+  const text = `${layer?.key || ''} ${layer?.name || ''} ${layer?.texture || ''}`.toLowerCase();
+  if (/母岩|bedrock/.test(text)) return 'bedrock';
+  if (/母质|parent|colluvium|风化|砾/.test(text)) return 'gravel';
+  if (/淋溶|leach|bleach/.test(text)) return 'leached';
+  if (/网纹|淀积|illuv|clay|黏|潴育|waterlogged|犁底|plow-pan/.test(text)) return 'clay';
+  if (index === 0 || /耕|top|有机|腐殖|humus/.test(text)) return 'humus';
+  return index >= totalLayers - 1 ? 'gravel' : 'clay';
+}
+
+function createSoilSurfaceCanvases(baseColor, fleckColors, seed, style, isTop) {
+  const size = 768;
+  const random = soilRandom(seed);
+  const colors = (fleckColors?.length ? fleckColors : ['#6d5944', '#4b3b2d', '#826b50'])
+    .map(hexToRgb);
+  const baseRgb = hexToRgb(baseColor);
+  const albedo = document.createElement('canvas');
+  const bump = document.createElement('canvas');
+  albedo.width = albedo.height = size;
+  bump.width = bump.height = size;
+  const ctx = albedo.getContext('2d');
+  const bumpCtx = bump.getContext('2d');
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, size, size);
+  bumpCtx.fillStyle = '#808080';
+  bumpCtx.fillRect(0, 0, size, size);
+
+  if (!isTop) {
+    const shade = ctx.createLinearGradient(0, 0, 0, size);
+    shade.addColorStop(0, 'rgba(255,255,255,0.055)');
+    shade.addColorStop(0.48, 'rgba(255,255,255,0)');
+    shade.addColorStop(1, 'rgba(0,0,0,0.11)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, size, size);
+
+    const bandCount = style === 'clay' ? 4 : 3;
+    for (let band = 1; band <= bandCount; band += 1) {
+      const y = (band / (bandCount + 1)) * size + (random() - 0.5) * 18;
+      ctx.strokeStyle = rgbaColor(colors[band % colors.length], 0.12);
+      ctx.lineWidth = 2 + random() * 3;
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 24) {
+        const wave = y + Math.sin(x * 0.013 + band * 1.7) * 6 + Math.sin(x * 0.005 + band) * 3;
+        if (x === 0) ctx.moveTo(x, wave);
+        else ctx.lineTo(x, wave);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function traceIrregular(canvasCtx, x, y, radiusX, radiusY, angles) {
+    canvasCtx.beginPath();
+    angles.forEach(([angle, ratio], index) => {
+      const px = x + Math.cos(angle) * radiusX * ratio;
+      const py = y + Math.sin(angle) * radiusY * ratio;
+      if (index === 0) canvasCtx.moveTo(px, py);
+      else canvasCtx.lineTo(px, py);
+    });
+    canvasCtx.closePath();
+  }
+
+  const blobCount = style === 'bedrock' ? 32 : style === 'gravel' ? 68 : style === 'clay' ? 92 : 118;
+  for (let index = 0; index < blobCount; index += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const baseRadius = style === 'bedrock' ? 38 + random() * 62
+      : style === 'gravel' ? 8 + random() * 15
+        : style === 'clay' ? 12 + random() * 24
+          : 5 + random() * 12;
+    const radiusX = baseRadius * (0.75 + random() * 0.55);
+    const radiusY = baseRadius * (0.55 + random() * 0.45);
+    const pointCount = 5 + Math.floor(random() * 4);
+    const offset = random() * Math.PI * 2;
+    const angles = Array.from({ length: pointCount }, (_, pointIndex) => [
+      offset + (pointIndex / pointCount) * Math.PI * 2,
+      0.72 + random() * 0.35,
+    ]);
+    const color = colors[index % colors.length];
+    const alpha = style === 'leached' ? 0.18 + random() * 0.16 : 0.22 + random() * 0.22;
+    const wrapRadius = Math.max(radiusX, radiusY) + 5;
+    const wrapAxis = (drawX, drawY) => {
+      traceIrregular(ctx, drawX, drawY, radiusX, radiusY, angles);
+      ctx.fillStyle = rgbaColor(color, alpha);
+      ctx.fill();
+      ctx.strokeStyle = rgbaColor(
+        baseRgb.map((part) => Math.max(0, part - 34)),
+        style === 'gravel' || style === 'bedrock' ? 0.62 : 0.36,
+      );
+      ctx.lineWidth = style === 'bedrock' ? 3.2 : style === 'gravel' ? 1.8 : 1.15;
+      ctx.stroke();
+
+      traceIrregular(bumpCtx, drawX, drawY, radiusX, radiusY, angles);
+      const bumpValue = style === 'bedrock' ? 164 : 104 + Math.round(random() * 58);
+      bumpCtx.fillStyle = `rgba(${bumpValue}, ${bumpValue}, ${bumpValue}, 0.32)`;
+      bumpCtx.fill();
+      bumpCtx.strokeStyle = 'rgba(42,42,42,0.45)';
+      bumpCtx.lineWidth = Math.max(1, ctx.lineWidth * 0.75);
+      bumpCtx.stroke();
+
+      if (style === 'gravel' || style === 'bedrock') {
+        ctx.strokeStyle = `rgba(255,246,225,${0.12 + random() * 0.12})`;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(drawX - radiusX * 0.35, drawY - radiusY * 0.42);
+        ctx.lineTo(drawX + radiusX * 0.18, drawY - radiusY * 0.5);
+        ctx.stroke();
+      }
+    };
+    drawSoilWrapped(size, x, y, wrapRadius, wrapAxis, isTop);
+  }
+
+  const particleCount = style === 'humus' ? 1250 : 920;
+  for (let index = 0; index < particleCount; index += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const radius = 0.55 + random() * 2.4;
+    const color = colors[index % colors.length];
+    drawSoilWrapped(size, x, y, radius + 2, (drawX, drawY) => {
+      ctx.fillStyle = rgbaColor(color, 0.16 + random() * 0.34);
+      ctx.beginPath();
+      ctx.ellipse(
+        drawX,
+        drawY,
+        radius,
+        radius * (0.45 + random() * 0.65),
+        random() * Math.PI,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+      const bumpValue = 75 + Math.round(random() * 105);
+      bumpCtx.fillStyle = `rgba(${bumpValue}, ${bumpValue}, ${bumpValue}, 0.28)`;
+      bumpCtx.beginPath();
+      bumpCtx.arc(drawX, drawY, radius * 0.8, 0, Math.PI * 2);
+      bumpCtx.fill();
+    }, isTop);
+  }
+
+  if (style === 'humus') {
+    ctx.lineCap = 'round';
+    for (let index = 0; index < 36; index += 1) {
+      const x = random() * size;
+      const y = random() * size * (isTop ? 0.75 : 0.58);
+      const length = 24 + random() * 78;
+      const lean = (random() - 0.5) * 42;
+      ctx.strokeStyle = `rgba(205, 174, 126, ${0.18 + random() * 0.22})`;
+      ctx.lineWidth = 0.75 + random() * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.bezierCurveTo(
+        x + lean * 0.25,
+        y + length * 0.38,
+        x - lean * 0.3,
+        y + length * 0.7,
+        x + lean * 0.45,
+        y + length,
+      );
+      ctx.stroke();
+    }
+  }
+
+  if (style === 'leached' && !isTop) {
+    for (let index = 0; index < 34; index += 1) {
+      const x = random() * size;
+      const y = random() * size;
+      const length = 18 + random() * 58;
+      ctx.strokeStyle = `rgba(242, 231, 205, ${0.12 + random() * 0.12})`;
+      ctx.lineWidth = 1 + random() * 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (random() - 0.5) * 9, y + length);
+      ctx.stroke();
+    }
+  }
+
+  if (style === 'clay' || style === 'bedrock') {
+    const crackCount = style === 'bedrock' ? 24 : 14;
+    for (let index = 0; index < crackCount; index += 1) {
+      let x = random() * size;
+      let y = random() * size;
+      const segments = 3 + Math.floor(random() * 5);
+      ctx.strokeStyle = `rgba(32, 25, 20, ${style === 'bedrock' ? 0.52 : 0.28})`;
+      ctx.lineWidth = style === 'bedrock' ? 2.2 : 1.2;
+      bumpCtx.strokeStyle = 'rgba(28,28,28,0.5)';
+      bumpCtx.lineWidth = 1.4;
+      ctx.beginPath();
+      bumpCtx.beginPath();
+      ctx.moveTo(x, y);
+      bumpCtx.moveTo(x, y);
+      for (let segment = 0; segment < segments; segment += 1) {
+        x += (random() - 0.5) * 42;
+        y += 10 + random() * 24;
+        ctx.lineTo(x, y);
+        bumpCtx.lineTo(x, y);
+      }
+      ctx.stroke();
+      bumpCtx.stroke();
+    }
+  }
+
+  if (!isTop) {
+    const topEdge = ctx.createLinearGradient(0, 0, 0, 22);
+    topEdge.addColorStop(0, 'rgba(255,248,230,0.12)');
+    topEdge.addColorStop(1, 'rgba(255,248,230,0)');
+    ctx.fillStyle = topEdge;
+    ctx.fillRect(0, 0, size, 22);
+    const bottomEdge = ctx.createLinearGradient(0, size - 22, 0, size);
+    bottomEdge.addColorStop(0, 'rgba(18,13,10,0)');
+    bottomEdge.addColorStop(1, 'rgba(18,13,10,0.16)');
+    ctx.fillStyle = bottomEdge;
+    ctx.fillRect(0, size - 22, size, 22);
+  }
+
+  return { albedo, bump };
+}
+
+function createSoilLayerCanvases(baseColor, fleckColors, seed, options = {}) {
+  const style = options.style || 'clay';
+  return {
+    side: createSoilSurfaceCanvases(baseColor, fleckColors, seed, style, false),
+    top: createSoilSurfaceCanvases(baseColor, fleckColors, seed ^ 0x7f4a7c15, style, true),
+  };
+}
+
+function createSoilFaceMaterial(canvases, repeatX, repeatY, bumpScale = 0.075, face = 'side') {
+  const source = canvases[face] || canvases.side;
+  const map = new THREE.CanvasTexture(source.albedo);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = face === 'side' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  map.repeat.set(Math.max(0.75, repeatX), face === 'side' ? 1 : Math.max(0.75, repeatY));
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.magFilter = THREE.LinearFilter;
+
+  const bumpMap = new THREE.CanvasTexture(source.bump);
+  bumpMap.wrapS = map.wrapS;
+  bumpMap.wrapT = map.wrapT;
+  bumpMap.repeat.copy(map.repeat);
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.anisotropy = 4;
+
+  const material = new THREE.MeshStandardMaterial({
+    map,
+    bumpMap,
+    bumpScale,
+    color: 0xffffff,
+    roughness: 0.97,
+    metalness: 0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  return { material, textures: [map, bumpMap] };
 }
 
 function soilLayerInfo(profile, layer, isGrass = false) {
@@ -1637,14 +1959,15 @@ function createPlotSoilBoxSystem(
 
   const pickables = [];
   const records = new Map();
+  const soilCanvasCache = new Map();
   const scratch = new THREE.Object3D();
   const scratchColor = new THREE.Color();
   const dimmedColor = new THREE.Color(0x4d5955);
   const hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   const edgeMaterial = new THREE.LineBasicMaterial({
-    color: 0x93d7c5,
+    color: 0x2a2119,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.42,
     depthWrite: false,
   });
   resources.materials.add(edgeMaterial);
@@ -1757,14 +2080,96 @@ function createPlotSoilBoxSystem(
     if (section.surfaceGroup) section.surfaceGroup.position.y = topShift;
   }
 
+  function captureMaterialBases(materials) {
+    return materials.map((material) => ({
+      material,
+      color: material.color ? material.color.clone() : null,
+      emissiveHex: material.emissive ? material.emissive.getHex() : 0,
+      emissiveIntensity: Number.isFinite(material.emissiveIntensity)
+        ? material.emissiveIntensity
+        : 0,
+    }));
+  }
+
+  function replaceSelectionLayersWithGlb(section, model) {
+    const materialsToDispose = new Set();
+    section.layers.forEach((layer) => {
+      layer.ownedMaterials?.forEach((material) => materialsToDispose.add(material));
+      if (layer.mesh?.parent) layer.mesh.parent.remove(layer.mesh);
+    });
+    section.pickables.forEach((mesh) => {
+      const index = pickables.indexOf(mesh);
+      if (index >= 0) pickables.splice(index, 1);
+    });
+    materialsToDispose.forEach((material) => material.dispose());
+    section.extraTextures?.forEach((texture) => texture.dispose());
+    section.extraTextures = [];
+
+    const glbPickables = [];
+    const glbLayers = model.layers.map((group, index) => {
+      const profileLayer = section.record.profile.layers[index] || null;
+      group.traverse((object) => {
+        if (!object.isMesh) return;
+        object.userData.plotId = section.plotId;
+        object.userData.soilLayer = profileLayer;
+        object.userData.isPlotSoilInspectionLayer = true;
+        glbPickables.push(object);
+      });
+      section.group.add(group);
+      const ownedMaterials = group.userData.ownedMaterials || [];
+      return {
+        mesh: group,
+        index,
+        centerY: model.baseY,
+        layerKey: profileLayer?.key || `glb-layer-${index}`,
+        baseColor: new THREE.Color(0xffffff),
+        ownedMaterials,
+        ownedMaterialBases: captureMaterialBases(ownedMaterials),
+      };
+    });
+    section.layers = glbLayers;
+    section.pickables = glbPickables;
+    pickables.push(...glbPickables);
+    applySelectionLayerPositions(section, section.currentGap);
+  }
+
+  function requestSoilGlbLayers(section) {
+    const regionKey = section.record.profile.regionKey;
+    const sourceModel = getSoilGlbModelConfig(regionKey);
+    if (!sourceModel) return;
+    const requestToken = Symbol(`soil-glb-${section.plotId}`);
+    section.glbRequestToken = requestToken;
+    loadSoilDetailSource(regionKey)
+      .then((source) => {
+        if (!selection || selection !== section || selection.glbRequestToken !== requestToken) {
+          return;
+        }
+        const model = instantiateSoilGlbLayers(source, {
+          width: section.record.cell.widthM * 0.9,
+          depth: section.record.cell.depthM * 0.9,
+          height: SOIL_INSPECTION_DEPTH_M,
+        }, sourceModel);
+        if (model.empty) return;
+        replaceSelectionLayersWithGlb(section, model);
+      })
+      .catch((error) => {
+        console.warn('[soil-model] GLB load failed; procedural soil stays active', error);
+      });
+  }
+
   function clearSelection() {
     if (!selection) return;
     setOverviewVisible(selection.record, true);
     setOverviewDimmed(null);
     selection.parcelRice?.dispose();
     if (selection.group.parent) selection.group.parent.remove(selection.group);
-    selection.layers.forEach((layer) => layer.mesh.material.dispose());
-    selection.extraMaterials?.forEach((material) => material.dispose());
+    const ownedMaterials = new Set();
+    selection.layers.forEach((layer) => {
+      layer.ownedMaterials?.forEach((material) => ownedMaterials.add(material));
+    });
+    selection.extraMaterials?.forEach((material) => ownedMaterials.add(material));
+    ownedMaterials.forEach((material) => material.dispose());
+    selection.extraTextures?.forEach((texture) => texture.dispose());
     selection.extraGeometries?.forEach((geometry) => geometry.dispose());
     selection.pickables.forEach((mesh) => {
       const index = pickables.indexOf(mesh);
@@ -1780,11 +2185,18 @@ function createPlotSoilBoxSystem(
     const highlightColor = new THREE.Color(0x9ff3d6);
     for (const layer of selection.layers) {
       const selected = layer.layerKey === highlightedLayerKey;
-      layer.mesh.material.color.copy(layer.baseColor);
-      if (selected) layer.mesh.material.color.lerp(highlightColor, 0.34);
-      layer.mesh.material.emissive.setHex(selected ? 0x173f37 : 0x000000);
-      layer.mesh.material.emissiveIntensity = selected ? 0.8 : 0;
-      layer.mesh.material.needsUpdate = true;
+      layer.ownedMaterialBases.forEach((base) => {
+        const material = base.material;
+        if (base.color && material.color) material.color.copy(base.color);
+        if (material.emissive) material.emissive.setHex(base.emissiveHex);
+        material.emissiveIntensity = base.emissiveIntensity;
+        if (selected) {
+          if (material.color) material.color.lerp(highlightColor, 0.12);
+          if (material.emissive) material.emissive.setHex(0x123b32);
+          material.emissiveIntensity = 0.72;
+        }
+        material.needsUpdate = true;
+      });
     }
     return highlightedLayerKey;
   }
@@ -1808,24 +2220,64 @@ function createPlotSoilBoxSystem(
     const selectionPickables = [];
     const extraMaterials = [];
     const extraGeometries = [];
+    const extraTextures = [];
     record.profile.layers.forEach((layer, index) => {
       const metrics = soilLayerVisualMetrics(
         record.profile,
         index,
         SOIL_INSPECTION_DEPTH_M,
       );
-      const material = new THREE.MeshLambertMaterial({
-        color: new THREE.Color(layer.color),
-        flatShading: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-      });
-      const mesh = new THREE.Mesh(boxGeometry, material);
+      const layerWidth = record.cell.widthM * 0.9;
+      const layerDepth = record.cell.depthM * 0.9;
+      const seed = hashSoilSeed(`${record.profile.regionName}:${layer.key}`);
+      const cacheKey = `${record.profile.regionName}:${layer.key}`;
+      let canvases = soilCanvasCache.get(cacheKey);
+      if (!canvases) {
+        canvases = createSoilLayerCanvases(layer.base, layer.flecks, seed, {
+          style: resolveSoilTextureStyle(layer, index, record.profile.layers.length),
+        });
+        soilCanvasCache.set(cacheKey, canvases);
+      }
+      const topFace = createSoilFaceMaterial(
+        canvases,
+        layerWidth / 2.8,
+        layerDepth / 2.8,
+        0.06 + index * 0.01,
+        'top',
+      );
+      const xFace = createSoilFaceMaterial(
+        canvases,
+        layerDepth / 3.2,
+        1,
+        0.07 + index * 0.012,
+        'side',
+      );
+      const zFace = createSoilFaceMaterial(
+        canvases,
+        layerWidth / 3.2,
+        1,
+        0.07 + index * 0.012,
+        'side',
+      );
+      const ownedMaterials = [topFace.material, xFace.material, zFace.material];
+      const ownedTextures = [
+        ...topFace.textures,
+        ...xFace.textures,
+        ...zFace.textures,
+      ];
+      const mesh = new THREE.Mesh(boxGeometry, [
+        xFace.material,
+        xFace.material,
+        topFace.material,
+        topFace.material,
+        zFace.material,
+        zFace.material,
+      ]);
       mesh.name = `SelectedSoilLayer_${plotId}_${layer.key}`;
       mesh.scale.set(
-        record.cell.widthM * 0.9,
+        layerWidth,
         metrics.height,
-        record.cell.depthM * 0.9,
+        layerDepth,
       );
       mesh.position.y = metrics.centerY;
       mesh.userData.plotId = plotId;
@@ -1837,12 +2289,16 @@ function createPlotSoilBoxSystem(
 
       const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial);
       mesh.add(outline);
+      extraTextures.push(...ownedTextures);
       layers.push({
         mesh,
         index,
         centerY: metrics.centerY,
         layerKey: layer.key,
         baseColor: new THREE.Color(layer.color),
+        ownedMaterials,
+        ownedMaterialBases: captureMaterialBases(ownedMaterials),
+        ownedTextures,
       });
     });
 
@@ -1919,9 +2375,11 @@ function createPlotSoilBoxSystem(
       surfaceGroup,
       extraMaterials,
       extraGeometries,
+      extraTextures,
       parcelRice,
     };
     setOverviewDimmed(plotId);
+    requestSoilGlbLayers(selection);
     return true;
   }
 
